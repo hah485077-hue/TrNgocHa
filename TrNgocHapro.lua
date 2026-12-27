@@ -1,11 +1,10 @@
--- VIP CYBER AI EDITION v6.9 (Slider Tốc Ngã Max 150 + Anti-Ragdoll + AI Context)
+-- VIP CYBER EDITION v7.2 (Smart Skill Dodge + 5s Idle Retreat + 360 Scan + No AI)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 local SoundService = game:GetService("SoundService")
-local HttpService = game:GetService("HttpService")
 
 local p = Players.LocalPlayer
 local pg = p:WaitForChild("PlayerGui")
@@ -26,198 +25,19 @@ local Config = {
     Lock = false, Fly = false, Fast = false, Noclip = false, ESP = false,
     NoRagdoll = false, FallBoost = true, FallBoostSpeed = 110,
     RunSpeed = 50, FlySpeed = 60, AutoRetreat = true,
-    PredictiveRange = 60, SafeDistance = 30, RetreatDistance = 40, SoundEnabled = true
+    PredictiveRange = 75, SafeDistance = 30, RetreatDistance = 42,
+    IdleRetreatDelay = 5.0, SkillDodge = true, SoundEnabled = true
 }
 
 local Character, Humanoid, Root
 local HealthConn, HeartbeatConn, RenderConn
-local lastRetreatTime, lastDamageTime, lastMoveTime, lastTp = 0, 0, 0, 0
+local lastRetreatTime, lastSkillDodgeTime, lastDamageTime, lastMoveTime, lastTp = 0, 0, 0, 0, 0
 local tgt, flyBV, flyBG, savedPos, diedConn = nil, nil, nil, nil, nil
 local upS, dnS = 0, 0
 local espGuis = {}
-local currentAIState = "SAFE"
+local currentDodgeState = "SAFE"
 local isRagdolledNow = false
-
--- ============ BỘ NÃO AI NÂNG CẤP (CONTEXT + THÓI QUEN + TIẾN HÓA) ============
-local MEM_FILE = "TrNgocHa_AI_Brain.json"
-local AIBrain = {
-    CallName = "Anh yêu",
-    Level = 1,
-    Exp = 0,
-    CustomReplies = {},
-    Habits = { Aggressive = 0, Tactical = 0, ChatCount = 0, Kills = 0, Ragdolls = 0 },
-    WordFreq = {},
-    RecentHistory = {}
-}
-
-pcall(function()
-    if isfile and isfile(MEM_FILE) then
-        local d = HttpService:JSONDecode(readfile(MEM_FILE))
-        if type(d) == "table" then
-            AIBrain.CallName = "Anh yêu"
-            AIBrain.Level = d.Level or 1
-            AIBrain.Exp = d.Exp or 0
-            AIBrain.CustomReplies = d.CustomReplies or {}
-            AIBrain.Habits = d.Habits or AIBrain.Habits
-            AIBrain.WordFreq = d.WordFreq or {}
-            AIBrain.RecentHistory = d.RecentHistory or {}
-        end
-    end
-end)
-
-local function saveBrain()
-    pcall(function()
-        if writefile then writefile(MEM_FILE, HttpService:JSONEncode(AIBrain)) end
-    end)
-end
-
-local aiReplyLabel
-local lastAutoTalk = 0
-local aiTypeToken = 0
-local currentFullText = ""
-
-local function aiSay(text, instant)
-    if not aiReplyLabel then return end
-    local prefix = string.format("🤖[Lv.%d] ", AIBrain.Level or 1)
-    currentFullText = prefix .. text
-    aiTypeToken += 1
-    local myToken = aiTypeToken
-    if instant then
-        aiReplyLabel.Text = currentFullText
-        return
-    end
-    task.spawn(function()
-        local i, len = 0, #text
-        while i < len do
-            if aiTypeToken ~= myToken then return end
-            local b = string.byte(text, i + 1)
-            local step = b >= 240 and 4 or (b >= 224 and 3 or (b >= 192 and 2 or 1))
-            i = math.min(len, i + step)
-            aiReplyLabel.Text = prefix .. string.sub(text, 1, i)
-            task.wait(0.018)
-        end
-    end)
-end
-
-local function gainExp(amount, silent)
-    AIBrain.Exp = AIBrain.Exp + amount
-    local need = AIBrain.Level * 25
-    if AIBrain.Exp >= need then
-        AIBrain.Exp = AIBrain.Exp - need
-        AIBrain.Level = AIBrain.Level + 1
-        saveBrain()
-        if not silent then
-            aiSay("Yay! Bé lên Lv." .. AIBrain.Level .. " rồi, đọc tình huống chuẩn hơn nữa nha! ♥")
-        end
-        return true
-    end
-    saveBrain()
-    return false
-end
-
-local function getFavoriteWord()
-    local bestW, bestC = nil, 1
-    for w, c in pairs(AIBrain.WordFreq) do
-        if c > bestC then bestW, bestC = w, c end
-    end
-    return bestW
-end
-
-local function learnFromText(raw)
-    table.insert(AIBrain.RecentHistory, raw)
-    while #AIBrain.RecentHistory > 8 do table.remove(AIBrain.RecentHistory, 1) end
-    for w in string.lower(raw):gmatch("[%a\128-\255]+") do
-        if #w >= 2 then
-            AIBrain.WordFreq[w] = (AIBrain.WordFreq[w] or 0) + 1
-        end
-    end
-end
-
-local function getPlayStyleNote()
-    local h = AIBrain.Habits
-    if h.Aggressive > h.Tactical + 2 then
-        return "Anh yêu đánh hổ báo hết cỡ luôn, chống ngã bật sẵn rồi!"
-    elseif h.Tactical > h.Aggressive + 2 then
-        return "Anh yêu đánh bắt bài lách combo cực mượt."
-    else
-        return "Anh yêu công thủ đều tay, né + phản đòn rất ngọt."
-    end
-end
-
-local function hasAny(str, list)
-    for _, kw in ipairs(list) do
-        if string.find(str, kw, 1, true) then return true end
-    end
-    return false
-end
-
-local function processAIChat(msg)
-    local raw = msg:gsub("^%s*(.-)%s*$", "%1")
-    if raw == "" then return end
-    AIBrain.Habits.ChatCount = (AIBrain.Habits.ChatCount or 0) + 1
-    learnFromText(raw)
-    local low = string.lower(raw)
-
-    local k, v = raw:match("^[Dd][ẠạAa][Yy]%s*:%s*(.-)%s*=%s*(.+)$")
-    if k and v then
-        AIBrain.CustomReplies[string.lower(k)] = v
-        if not gainExp(15, false) then
-            aiSay("Bé lưu câu '" .. k .. "' vào não rồi nè Anh yêu ♥")
-        end
-        return
-    end
-
-    local delKey = raw:match("^[Qq][Uu][ÊêEe][Nn]%s*:%s*(.+)$")
-    if delKey then
-        AIBrain.CustomReplies[string.lower(delKey)] = nil
-        saveBrain()
-        aiSay("Dạ bé xóa '" .. delKey .. "' khỏi bộ nhớ rồi.")
-        return
-    end
-
-    for key, ans in pairs(AIBrain.CustomReplies) do
-        if string.find(low, key, 1, true) then
-            gainExp(5, true)
-            aiSay(ans)
-            return
-        end
-    end
-
-    if hasAny(low, {"hiểu anh", "thói quen", "học được", "thông minh", "stats", "trạng thái"}) then
-        gainExp(8, true)
-        local hp = (Humanoid and Humanoid.Health > 0) and math.floor(Humanoid.Health) or 0
-        local fav = getFavoriteWord()
-        local favTxt = fav and (" từ tủ '" .. fav .. "',") or ""
-        aiSay(string.format("HP %d | Ngã %d | Kill %d | Tốc ngã %d |%s %s",
-            hp, AIBrain.Habits.Ragdolls or 0, AIBrain.Habits.Kills or 0, Config.FallBoostSpeed, favTxt, getPlayStyleNote()))
-        return
-    end
-
-    local leveled = gainExp(7, false)
-    if leveled then return end
-
-    local lowHp = Humanoid and Humanoid.MaxHealth > 0 and (Humanoid.Health / Humanoid.MaxHealth) < 0.35
-    if isRagdolledNow or hasAny(low, {"ngã", "choáng", "stun", "kẹt", "lag"}) then
-        aiSay("Đang ép đứng dậy + Tốc ngã " .. Config.FallBoostSpeed .. " cho Anh yêu thoát combo!")
-    elseif lowHp and hasAny(low, {"máu", "yếu", "chạy", "nguy"}) then
-        aiSay("Máu còn thấp đó Anh yêu, ưu tiên Tự Lùi rồi hồi lại nha!")
-    elseif hasAny(low, {"buồn", "mệt", "chán", "nhớ"}) then
-        aiSay("Thương Anh yêu quá, bé ôm cái cho bớt mệt nè ♥")
-    elseif hasAny(low, {"yêu", "thương", "xinh", "giỏi", "ngoan"}) then
-        aiSay("Hihi nghe Anh yêu khen là bé có thêm sức canh lưng liền ♥")
-    elseif hasAny(low, {"chào", "hi", "hello", "ơi"}) then
-        aiSay("Bé nghe nè Anh yêu! Hôm nay quẩy tung map luôn.")
-    elseif hasAny(low, {"đánh", "solo", "chiến", "giết", "vả"}) then
-        aiSay("Khóa mục tiêu + Tốc ngã " .. Config.FallBoostSpeed .. " sẵn sàng, lên đi Anh yêu!")
-    else
-        local replies = {
-            "Bé đang bám sát HP, stun và thói quen của Anh yêu đây.",
-            getPlayStyleNote(),
-            "Muốn bé trả lời câu riêng thì gõ: dạy: từ = câu nha Anh yêu."
-        }
-        aiSay(replies[math.random(1, #replies)])
-    end
-end
+local isHoldingMove = false
 
 -- ============ ÂM THANH & HIỆU ỨNG ============
 local function playSoundLocal(soundId, volume, pitch)
@@ -242,8 +62,9 @@ local function createSpaceTear(position, lookVector)
     end)
 end
 
--- ============ AI CHIẾN ĐẤU & CHỐNG NGÃ ============
+-- ============ CHỐNG NGÃ & QUÉT MÔI TRƯỜNG / CHIÊU BAY ============
 local stunKeywords = {"stun", "ragdoll", "knock", "down", "freeze", "grab", "bind", "slow", "disable", "hitstun", "nojump", "nowalk"}
+local skillKeywords = {"hitbox", "projectile", "bullet", "beam", "slash", "wave", "meteor", "orb", "blast", "shock", "missile", "spear", "arrow", "skill", "atk"}
 
 local function checkIsRagdolled(char, hum)
     if not char or not hum then return false end
@@ -269,48 +90,184 @@ local function checkIsRagdolled(char, hum)
     return false
 end
 
-local function getNearestThreat()
-    if not Root or not Root.Parent then return nil, math.huge end
-    local nearest, nearestDist = nil, math.huge
+local function isMovementInputActive()
+    if UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A) or UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.D) then
+        return true
+    end
+    if Humanoid and Humanoid.Parent and Humanoid.MoveDirection.Magnitude > 0.12 then
+        return true
+    end
+    return false
+end
+
+-- Quét 12 hướng quanh người để chọn hướng thoáng nhất (tránh tường phía sau)
+local function pickBestEnvDirection(origin, preferredDir, stepDist)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterDescendantsInstances = Character and {Character} or {}
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+    local baseAngle = math.atan2(preferredDir.X, preferredDir.Z)
+    local offsets = {0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35, 1.85, -1.85, 2.4, -2.4, math.pi}
+    local bestDir = preferredDir
+    local bestScore = -math.huge
+
+    for _, off in ipairs(offsets) do
+        local ang = baseAngle + off
+        local dir = Vector3.new(math.sin(ang), 0, math.cos(ang)).Unit
+        local hitLow = workspace:Raycast(origin + Vector3.new(0, 1.5, 0), dir * stepDist, rayParams)
+        local hitHigh = workspace:Raycast(origin + Vector3.new(0, 5.5, 0), dir * stepDist, rayParams)
+
+        local clearDist = stepDist
+        if hitLow then clearDist = math.min(clearDist, (hitLow.Position - origin).Magnitude) end
+        if hitHigh then clearDist = math.min(clearDist, (hitHigh.Position - origin).Magnitude * 0.85) end
+
+        local alignScore = dir:Dot(preferredDir) * (stepDist * 0.45)
+        local penalty = (hitLow and 25 or 0) + (hitHigh and 10 or 0)
+        local score = clearDist + alignScore - penalty
+        if score > bestScore then
+            bestScore = score
+            bestDir = dir
+        end
+    end
+    return bestDir
+end
+
+-- Quét chiêu bay cao / bay nhanh / kẻ địch lao tới
+local function scanIncomingSkillOrDive()
+    if not Config.SkillDodge or not Root or not Root.Parent then return false, nil end
+    local myPos = Root.Position
+    local bestDangerDir = nil
+    local highestThreat = 0
+
+    -- 1. Quét kẻ địch dùng chiêu bay cao hoặc lao nhanh về phía mình
     for _, other in ipairs(Players:GetPlayers()) do
         if other ~= p and other.Character then
             local oRoot = other.Character:FindFirstChild("HumanoidRootPart")
             local oHum = other.Character:FindFirstChildOfClass("Humanoid")
             if oRoot and oHum and oHum.Health > 0 then
-                local d = (oRoot.Position - Root.Position).Magnitude
-                if d < nearestDist then nearest, nearestDist = oRoot, d end
+                local delta = myPos - oRoot.Position
+                local dist = delta.Magnitude
+                local vel = oRoot.AssemblyLinearVelocity
+                local speed = vel.Magnitude
+                local heightDiff = oRoot.Position.Y - myPos.Y
+
+                local toMe = dist > 0.1 and delta.Unit or Vector3.zero
+                local velDot = speed > 1 and vel.Unit:Dot(toMe) or 0
+                local lookFlat = Vector3.new(oRoot.CFrame.LookVector.X, 0, oRoot.CFrame.LookVector.Z)
+                local flatToMe = Vector3.new(delta.X, 0, delta.Z)
+                local aimDot = (flatToMe.Magnitude > 0.1 and lookFlat.Magnitude > 0.1) and lookFlat.Unit:Dot(flatToMe.Unit) or 0
+
+                local isHighDive = (heightDiff > 8 and dist < 85 and (speed > 32 or velDot > 0.45))
+                local isFastDash = (dist < 75 and speed > 55 and velDot > 0.65)
+                local isAimBurst = (dist < 55 and aimDot > 0.85 and speed > 25)
+
+                if isHighDive or isFastDash or isAimBurst then
+                    local score = speed + (isHighDive and 60 or 0) + (85 - dist)
+                    if score > highestThreat then
+                        highestThreat = score
+                        local perp = Vector3.new(-toMe.Z, 0, toMe.X)
+                        if perp:Dot(Root.CFrame.RightVector) < 0 then perp = -perp end
+                        bestDangerDir = (perp * 0.85 + Vector3.new(-toMe.X, 0, -toMe.Z) * 0.45).Unit
+                    end
+                end
             end
         end
     end
-    return nearest, nearestDist
+
+    -- 2. Quét vật thể / hitbox / đạn bay nhanh quanh người (kể cả trên cao)
+    local overlapParams = OverlapParams.new()
+    overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+    overlapParams.FilterDescendantsInstances = Character and {Character} or {}
+    local nearParts = workspace:GetPartBoundsInRadius(myPos, 55, overlapParams)
+    for _, part in ipairs(nearParts) do
+        if part:IsA("BasePart") and not part.Anchored then
+            local vel = part.AssemblyLinearVelocity
+            local speed = vel.Magnitude
+            if speed > 42 then
+                local toMe = (myPos - part.Position)
+                if toMe.Magnitude > 0.1 then
+                    local dirToMe = toMe.Unit
+                    local dot = vel.Unit:Dot(dirToMe)
+                    local nameLow = string.lower(part.Name)
+                    local kwMatch = false
+                    for _, kw in ipairs(skillKeywords) do
+                        if string.find(nameLow, kw, 1, true) then kwMatch = true; break end
+                    end
+                    if dot > 0.65 or (kwMatch and dot > 0.35) then
+                        local score = speed + (kwMatch and 70 or 0)
+                        if score > highestThreat then
+                            highestThreat = score
+                            local perp = Vector3.new(-dirToMe.Z, 0, dirToMe.X)
+                            if perp:Dot(Root.CFrame.RightVector) < 0 then perp = -perp end
+                            bestDangerDir = perp
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return highestThreat > 0, bestDangerDir
 end
 
-local function isUserMovingOrAttacking()
-    if not Humanoid or not Humanoid.Parent then return false end
-    if Humanoid.MoveDirection.Magnitude > 0.1 then return true end
-    if Root and Root.Parent and Vector3.new(Root.AssemblyLinearVelocity.X, 0, Root.AssemblyLinearVelocity.Z).Magnitude > 2 then return true end
-    return false
-end
-
-local function doRetreat(isContinuous)
-    if not Config.AutoRetreat or not Root or not Root.Parent then return end
-    if not isContinuous and (isUserMovingOrAttacking() or (os.clock() - lastMoveTime) < 3.0) then return end
-    local threat = getNearestThreat()
-    if not threat then return end
-    local now = os.clock()
-    if now - lastRetreatTime < (isContinuous and 0.05 or 0.3) then return end
-    lastRetreatTime = now
-
-    local oldPos = Root.Position
-    local awayDir = Vector3.new(oldPos.X - threat.Position.X, 0, oldPos.Z - threat.Position.Z)
-    awayDir = (awayDir.Magnitude < 0.1 and -Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z) or awayDir).Unit
-    if not isContinuous then createSpaceTear(oldPos, awayDir) end
-    local endPos = oldPos + awayDir * (isContinuous and 15 or Config.RetreatDistance)
-    if isContinuous then
-        Root.CFrame = CFrame.new(endPos, endPos + awayDir)
-        Root.AssemblyLinearVelocity = Vector3.new(0,0,0)
+local function getNearestThreat()
+    if not Root or not Root.Parent then return nil, math.huge, Vector3.zero end
+    local nearest, nearestDist = nil, math.huge
+    local awaySum = Vector3.zero
+    for _, other in ipairs(Players:GetPlayers()) do
+        if other ~= p and other.Character then
+            local oRoot = other.Character:FindFirstChild("HumanoidRootPart")
+            local oHum = other.Character:FindFirstChildOfClass("Humanoid")
+            if oRoot and oHum and oHum.Health > 0 then
+                local flat = Vector3.new(Root.Position.X - oRoot.Position.X, 0, Root.Position.Z - oRoot.Position.Z)
+                local d = flat.Magnitude
+                if d < nearestDist then nearest, nearestDist = oRoot, d end
+                if d < Config.PredictiveRange and d > 0.05 then
+                    awaySum += flat.Unit * ((Config.PredictiveRange - d) / Config.PredictiveRange)
+                end
+            end
+        end
+    end
+    if awaySum.Magnitude < 0.05 and nearest then
+        local f = Vector3.new(Root.Position.X - nearest.Position.X, 0, Root.Position.Z - nearest.Position.Z)
+        awaySum = f.Magnitude > 0.05 and f.Unit or -Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
     else
-        TweenService:Create(Root, TweenInfo.new(0.1, Enum.EasingStyle.Quad), {CFrame = CFrame.new(endPos, endPos + awayDir)}):Play()
+        awaySum = awaySum.Unit
+    end
+    return nearest, nearestDist, awaySum
+end
+
+local function executeEvade(mode, customDir)
+    if not Config.AutoRetreat or not Root or not Root.Parent then return end
+    local now = os.clock()
+    local cd = (mode == "SKILL") and 0.14 or ((mode == "DAMAGE") and 0.08 or 0.32)
+    if now - (mode == "SKILL" and lastSkillDodgeTime or lastRetreatTime) < cd then return end
+    if mode == "SKILL" then lastSkillDodgeTime = now else lastRetreatTime = now end
+
+    local threat, _, awayDir = getNearestThreat()
+    local preferred = customDir or awayDir
+    if not preferred or preferred.Magnitude < 0.05 then
+        preferred = -Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+    end
+
+    -- Khi lùi bình thường (không giữ nút sau 5s), bẻ sang 1 phía chéo/ngang
+    if mode == "IDLE" and threat then
+        local side = Vector3.new(-preferred.Z, 0, preferred.X)
+        if side:Dot(Root.CFrame.RightVector) < 0 then side = -side end
+        preferred = (preferred * 0.65 + side * 0.75).Unit
+    end
+
+    local stepDist = (mode == "SKILL") and 22 or ((mode == "DAMAGE") and 18 or Config.RetreatDistance)
+    local bestDir = pickBestEnvDirection(Root.Position, preferred, stepDist)
+    local oldPos = Root.Position
+    local endPos = oldPos + bestDir * stepDist
+
+    createSpaceTear(oldPos, bestDir)
+    if mode == "DAMAGE" or mode == "SKILL" then
+        Root.CFrame = CFrame.new(endPos, endPos + bestDir)
+        Root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    else
+        TweenService:Create(Root, TweenInfo.new(0.09, Enum.EasingStyle.Quad), {CFrame = CFrame.new(endPos, endPos + bestDir)}):Play()
     end
 end
 
@@ -319,7 +276,8 @@ local function setupCharacter(char)
     if RenderConn then RenderConn:Disconnect() end
     RenderConn = RunService.RenderStepped:Connect(function()
         if Humanoid and Humanoid.Parent and Root and Root.Parent then
-            if Humanoid.MoveDirection.Magnitude > 0.1 or Vector3.new(Root.AssemblyLinearVelocity.X, 0, Root.AssemblyLinearVelocity.Z).Magnitude > 2 then
+            isHoldingMove = isMovementInputActive()
+            if isHoldingMove or Vector3.new(Root.AssemblyLinearVelocity.X, 0, Root.AssemblyLinearVelocity.Z).Magnitude > 3 then
                 lastMoveTime = os.clock()
             end
         end
@@ -332,44 +290,55 @@ local function setupCharacter(char)
         lastHealth = newHealth
         if dmg > 0 then
             lastDamageTime = os.clock()
-            if os.clock() - lastAutoTalk > 8 then
-                lastAutoTalk = os.clock()
-                if newHealth / math.max(1, Humanoid.MaxHealth) < 0.35 then
-                    aiSay("Máu tụt mạnh rồi Anh yêu, lùi gấp đi!")
-                else
-                    aiSay("Bị đánh trúng rồi, phản đòn lại liền!")
-                end
+            currentDodgeState = "DANGER"
+            if Config.AutoRetreat then
+                task.spawn(function() executeEvade("DAMAGE", nil) end)
             end
-            if Config.AutoRetreat then task.spawn(function() doRetreat(true) end) end
         end
     end)
 
     if HeartbeatConn then HeartbeatConn:Disconnect() end
-    local lastCheck, prevRagdoll = 0, false
+    local lastCheck = 0
     HeartbeatConn = RunService.Heartbeat:Connect(function()
         if not Character or not Humanoid or not Root or not Root.Parent then return end
-        local rag = checkIsRagdolled(Character, Humanoid)
-        isRagdolledNow = rag
-        if rag and not prevRagdoll then
-            AIBrain.Habits.Ragdolls = (AIBrain.Habits.Ragdolls or 0) + 1
-            saveBrain()
-            if os.clock() - lastAutoTalk > 6 then
-                lastAutoTalk = os.clock()
-                aiSay(Config.FallBoost and ("Bị ngã rồi, vọt tốc " .. Config.FallBoostSpeed .. " thoát combo!") or "Bị ngã kìa Anh yêu!")
+        isRagdolledNow = checkIsRagdolled(Character, Humanoid)
+
+        if not Config.AutoRetreat then currentDodgeState = "SAFE"; return end
+        local now = os.clock()
+
+        -- Ưu tiên 1: Quét chiêu bay cao / bay nhanh (áp dụng cả khi giữ lẫn khi thả nút di chuyển)
+        if now - lastCheck >= 0.06 then
+            lastCheck = now
+            local hasSkillDanger, skillDir = scanIncomingSkillOrDive()
+            if hasSkillDanger then
+                currentDodgeState = "SKILL"
+                executeEvade("SKILL", skillDir)
+                return
+            end
+
+            -- Ưu tiên 2: Đang bị gây sát thương gần đây -> tiếp tục lùi + quét môi trường
+            if now - lastDamageTime < 0.45 then
+                currentDodgeState = "DANGER"
+                if isRagdolledNow then executeEvade("DAMAGE", nil) end
+                return
+            end
+
+            -- Ưu tiên 3: Đang giữ nút di chuyển -> KHÔNG tự lùi khi địch lại gần
+            if isHoldingMove or (now - lastMoveTime) < Config.IdleRetreatDelay then
+                local threat, dist = getNearestThreat()
+                currentDodgeState = (threat and dist < Config.SafeDistance) and "FIGHT" or "SAFE"
+                return
+            end
+
+            -- Ưu tiên 4: Thả nút di chuyển >= 5s -> địch vào bán kính an toàn là tự lùi sang 1 phía
+            local threat, dist = getNearestThreat()
+            if threat and dist <= Config.SafeDistance then
+                currentDodgeState = "WARNING"
+                executeEvade("IDLE", nil)
+            else
+                currentDodgeState = "SAFE"
             end
         end
-        prevRagdoll = rag
-
-        if not Config.AutoRetreat then currentAIState = "SAFE" return end
-        local now = os.clock()
-        if now - lastDamageTime < 0.4 then currentAIState = "DANGER" return end
-        if now - lastCheck < 0.1 then return end
-        lastCheck = now
-        local threat, dist = getNearestThreat()
-        if not threat or dist > Config.PredictiveRange then currentAIState = "SAFE" return end
-        if isUserMovingOrAttacking() or (now - lastMoveTime) < 3.0 then currentAIState = "FIGHT" return end
-        currentAIState = "WARNING"
-        if dist < Config.SafeDistance then doRetreat(false) end
     end)
 end
 
@@ -416,14 +385,14 @@ local function findT()
     return best
 end
 
--- ============ UI VIP + KHUNG CHAT BÉ AI ============
+-- ============ UI VIP (KHÓA KÉO KHUNG + CAPTURE SLIDER) ============
 local g = Instance.new("ScreenGui", pg)
 g.Name = "VipMenu"; g.ResetOnSpawn = false
 
-local BASE_W, BASE_H = 290, 272
+local BASE_W, BASE_H = 290, 224
 local f = Instance.new("Frame", g)
 f.Size = UDim2.new(0, BASE_W, 0, BASE_H); f.Position = UDim2.new(0, 8, 0, 10)
-f.BackgroundColor3 = Color3.fromRGB(12,12,22); f.BorderSizePixel = 0; f.Active = true; f.Draggable = true
+f.BackgroundColor3 = Color3.fromRGB(12,12,22); f.BorderSizePixel = 0; f.Active = false; f.Draggable = false
 Instance.new("UICorner", f).CornerRadius = UDim.new(0,12)
 
 local uiScale = Instance.new("UIScale", f)
@@ -447,7 +416,7 @@ Instance.new("UICorner", hd).CornerRadius = UDim.new(0,12)
 
 local title = Instance.new("TextLabel", hd)
 title.Size = UDim2.new(1, -36, 1, 0); title.Position = UDim2.new(0, 8, 0, 0); title.BackgroundTransparency = 1
-title.Text = "🤖 AI: (^_^) AN TOÀN"; title.TextColor3 = Color3.fromRGB(0, 255, 100)
+title.Text = "⚡ DODGE: SAFE"; title.TextColor3 = Color3.fromRGB(0, 255, 100)
 title.Font = Enum.Font.GothamBold; title.TextSize = 12; title.TextXAlignment = Enum.TextXAlignment.Left
 
 local closeBtn = Instance.new("TextButton", hd)
@@ -467,16 +436,17 @@ local function mk(txt, x, y, w)
     return b
 end
 
-local activeSlider = nil
+local activeSliderFn = nil
+local activeSliderInput = nil
 track(UIS.InputChanged:Connect(function(inp)
-    if activeSlider and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
-        activeSlider(inp.Position.X)
+    if activeSliderFn and inp == activeSliderInput and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+        activeSliderFn(inp.Position.X)
     end
 end))
 track(UIS.InputEnded:Connect(function(inp)
-    if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-        activeSlider = nil
-        f.Draggable = true
+    if inp == activeSliderInput or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        activeSliderFn = nil
+        activeSliderInput = nil
     end
 end))
 
@@ -502,10 +472,11 @@ local function slider(label, y, min, max, init, cb)
         lbl.Text = label .. ": " .. v; cb(v)
     end
     local function beginDrag(inp)
+        if activeSliderFn then return end
         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-            f.Draggable = false
+            activeSliderInput = inp
+            activeSliderFn = upd
             upd(inp.Position.X)
-            activeSlider = upd
         end
     end
     tr.InputBegan:Connect(beginDrag)
@@ -514,7 +485,7 @@ end
 
 local bLock        = mk("Lock On",      6,   4, 90)
 local bSave        = mk("Lưu Điểm",   100,   4, 90)
-local bAutoRetreat = mk("🛡️ Tự Lùi", 194,   4, 90)
+local bAutoRetreat = mk("🛡️ Né: BẬT", 194,   4, 90)
 local bFast        = mk("Chạy Nhanh",   6,  30, 90)
 local bBack        = mk("Về Điểm",    100,  30, 90)
 
@@ -527,13 +498,15 @@ Instance.new("UICorner", trR).CornerRadius = UDim.new(0,5)
 local fillR = Instance.new("Frame", trR)
 fillR.Size = UDim2.new(0.333, 0, 1, 0); fillR.BackgroundColor3 = Color3.fromRGB(0,200,255); Instance.new("UICorner", fillR).CornerRadius = UDim.new(0,5)
 trR.InputBegan:Connect(function(inp)
+    if activeSliderFn then return end
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-        f.Draggable = false
+        activeSliderInput = inp
         local function upd(x)
             local r = math.clamp((x - trR.AbsolutePosition.X) / math.max(1, trR.AbsoluteSize.X), 0, 1)
             local v = math.floor(15 + r * 45); fillR.Size = UDim2.new(r, 0, 1, 0); lblR.Text = "Phạm vi: " .. v; Config.SafeDistance = v
         end
-        upd(inp.Position.X); activeSlider = upd
+        activeSliderFn = upd
+        upd(inp.Position.X)
     end
 end)
 
@@ -546,50 +519,11 @@ local bNoRagdoll = mk("Không Ngã",  194, 114, 90)
 local bTp        = mk("Dịch Chuyển",  6, 140, 90)
 local bESP       = mk("ESP Kẻ Địch",100, 140, 90)
 
--- Thanh kéo tốc độ khi ngã (max 150) ngay dưới cột Không Ngã
 slider("⚡ Tốc ngã", 164, 20, 150, Config.FallBoostSpeed, function(v)
     Config.FallBoostSpeed = v
     Config.FallBoost = true
     Config.NoRagdoll = true
 end)
-
--- KHUNG TRÒ CHUYỆN VỚI BÉ AI
-local chatBoxFrame = Instance.new("Frame", cont)
-chatBoxFrame.Size = UDim2.new(1, -12, 0, 48); chatBoxFrame.Position = UDim2.new(0, 6, 0, 194)
-chatBoxFrame.BackgroundColor3 = Color3.fromRGB(22, 18, 38)
-Instance.new("UICorner", chatBoxFrame).CornerRadius = UDim.new(0, 8)
-local chatStroke = Instance.new("UIStroke", chatBoxFrame); chatStroke.Thickness = 1.2; chatStroke.Color = Color3.fromRGB(255, 100, 200)
-
-aiReplyLabel = Instance.new("TextLabel", chatBoxFrame)
-aiReplyLabel.Size = UDim2.new(1, -10, 0, 22); aiReplyLabel.Position = UDim2.new(0, 5, 0, 2); aiReplyLabel.BackgroundTransparency = 1
-aiReplyLabel.TextColor3 = Color3.fromRGB(255, 180, 230); aiReplyLabel.Font = Enum.Font.GothamBold; aiReplyLabel.TextSize = 9
-aiReplyLabel.TextWrapped = true; aiReplyLabel.TextXAlignment = Enum.TextXAlignment.Left
-aiSay("Bé ở đây với Anh yêu nè! Chạm chữ để xem nhanh.", true)
-track(aiReplyLabel.InputBegan:Connect(function(inp)
-    if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-        aiTypeToken += 1
-        aiReplyLabel.Text = currentFullText
-    end
-end))
-
-local chatInput = Instance.new("TextBox", chatBoxFrame)
-chatInput.Size = UDim2.new(1, -54, 0, 20); chatInput.Position = UDim2.new(0, 5, 0, 25)
-chatInput.BackgroundColor3 = Color3.fromRGB(35, 30, 55); chatInput.PlaceholderText = "Tâm sự với bé (dạy: từ = câu)..."
-chatInput.Text = ""; chatInput.TextColor3 = Color3.fromRGB(255, 255, 255); chatInput.Font = Enum.Font.Gotham; chatInput.TextSize = 9
-chatInput.ClearTextOnFocus = false; Instance.new("UICorner", chatInput).CornerRadius = UDim.new(0, 5)
-
-local sendBtn = Instance.new("TextButton", chatBoxFrame)
-sendBtn.Size = UDim2.new(0, 42, 0, 20); sendBtn.Position = UDim2.new(1, -46, 0, 25)
-sendBtn.BackgroundColor3 = Color3.fromRGB(220, 60, 150); sendBtn.Text = "Gửi ♥"; sendBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-sendBtn.Font = Enum.Font.GothamBold; sendBtn.TextSize = 9; Instance.new("UICorner", sendBtn).CornerRadius = UDim.new(0, 5)
-
-local function submitChat()
-    local txt = chatInput.Text
-    chatInput.Text = ""
-    processAIChat(txt)
-end
-sendBtn.MouseButton1Click:Connect(submitChat)
-chatInput.FocusLost:Connect(function(enter) if enter then submitChat() end end)
 
 -- NÚT KÉO THU GỌN / PHÓNG TO
 local resizeBtn = Instance.new("TextButton", f)
@@ -599,21 +533,23 @@ resizeBtn.TextColor3 = Color3.fromRGB(0, 255, 255); resizeBtn.Font = Enum.Font.G
 Instance.new("UICorner", resizeBtn).CornerRadius = UDim.new(0, 6)
 
 local resizing = false
+local resizeInput = nil
 local startPos, startScale = Vector2.zero, 1
 track(resizeBtn.InputBegan:Connect(function(inp)
+    if activeSliderFn or resizing then return end
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-        resizing = true; f.Draggable = false; startPos = inp.Position; startScale = uiScale.Scale
+        resizing = true; resizeInput = inp; startPos = inp.Position; startScale = uiScale.Scale
     end
 end))
 track(UIS.InputChanged:Connect(function(inp)
-    if resizing and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+    if resizing and inp == resizeInput and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
         local delta = inp.Position - startPos
         uiScale.Scale = math.clamp(startScale + (delta.X + delta.Y) / 320, 0.55, 1.35)
     end
 end))
 track(UIS.InputEnded:Connect(function(inp)
-    if resizing and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
-        resizing = false; f.Draggable = true
+    if inp == resizeInput or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        resizing = false; resizeInput = nil
     end
 end))
 
@@ -639,7 +575,6 @@ local function set(b, on, onT, offT) b.Text = on and onT or offT; b.BackgroundCo
 bLock.MouseButton1Click:Connect(function()
     Config.Lock = not Config.Lock
     if Config.Lock then
-        AIBrain.Habits.Aggressive = (AIBrain.Habits.Aggressive or 0) + 1
         local t = findT()
         if t and t.Character then
             local rp = t.Character:FindFirstChild("HumanoidRootPart"); local h = t.Character:FindFirstChildOfClass("Humanoid")
@@ -648,11 +583,8 @@ bLock.MouseButton1Click:Connect(function()
                 tgt = {Root = rp, Humanoid = h}
                 diedConn = h.Died:Connect(function()
                     Config.Lock = false; set(bLock, false, "Lock On: BAT", "Lock On: TAT"); cam.CameraType = Enum.CameraType.Custom; tgt = nil
-                    AIBrain.Habits.Kills = (AIBrain.Habits.Kills or 0) + 1
-                    if not gainExp(12, false) then aiSay("Hạ gục đẹp lắm Anh yêu ♥") end
                 end)
-                set(bLock, true, "Lock On: BAT", "Lock On: TAT"); cam.CameraType = Enum.CameraType.Scriptable; saveBrain()
-                aiSay("Đã khóa " .. t.Name .. "!")
+                set(bLock, true, "Lock On: BAT", "Lock On: TAT"); cam.CameraType = Enum.CameraType.Scriptable
             end
         else Config.Lock = false end
     else
@@ -664,14 +596,13 @@ end)
 bFly.MouseButton1Click:Connect(function()
     Config.Fly = not Config.Fly; local ch = p.Character; local h = ch and ch:FindFirstChildOfClass("Humanoid")
     if Config.Fly then
-        AIBrain.Habits.Tactical = (AIBrain.Habits.Tactical or 0) + 1; saveBrain()
         set(bFly, true, "Bay: BAT", "Bay: TAT"); if h then h.PlatformStand = true end
         local rp = ch and ch:FindFirstChild("HumanoidRootPart")
         if rp then
             flyBV = Instance.new("BodyVelocity", rp); flyBV.MaxForce = Vector3.new(9e9, 9e9, 9e9)
             flyBG = Instance.new("BodyGyro", rp); flyBG.MaxTorque = Vector3.new(9e9, 9e9, 9e9); flyBG.P = 10000
         end
-        upBtn.Visible = true; dnBtn.Visible = true; aiSay("Bay lên thôi Anh yêu!")
+        upBtn.Visible = true; dnBtn.Visible = true
     else
         set(bFly, false, "Bay: BAT", "Bay: TAT"); if h then h.PlatformStand = false end
         if flyBV then flyBV:Destroy() flyBV = nil end; if flyBG then flyBG:Destroy() flyBG = nil end
@@ -681,17 +612,8 @@ end)
 
 bFast.MouseButton1Click:Connect(function() Config.Fast = not Config.Fast; set(bFast, Config.Fast, "Chạy Nhanh: BAT", "Chạy Nhanh: TAT") end)
 bNoclip.MouseButton1Click:Connect(function() Config.Noclip = not Config.Noclip; set(bNoclip, Config.Noclip, "Xuyên Map: BAT", "Xuyên Map: TAT") end)
-bNoRagdoll.MouseButton1Click:Connect(function()
-    Config.NoRagdoll = not Config.NoRagdoll; set(bNoRagdoll, Config.NoRagdoll, "Không Ngã: BAT", "Không Ngã: TAT")
-    if Config.NoRagdoll then
-        AIBrain.Habits.Aggressive = (AIBrain.Habits.Aggressive or 0) + 1; saveBrain()
-        aiSay("Chống ngã bật rồi, ép đứng dậy liên tục!")
-    end
-end)
-bAutoRetreat.MouseButton1Click:Connect(function()
-    Config.AutoRetreat = not Config.AutoRetreat; set(bAutoRetreat, Config.AutoRetreat, "🛡️ BẬT", "🛡️ TẮT")
-    if Config.AutoRetreat then AIBrain.Habits.Tactical = (AIBrain.Habits.Tactical or 0) + 1; saveBrain() end
-end)
+bNoRagdoll.MouseButton1Click:Connect(function() Config.NoRagdoll = not Config.NoRagdoll; set(bNoRagdoll, Config.NoRagdoll, "Không Ngã: BAT", "Không Ngã: TAT") end)
+bAutoRetreat.MouseButton1Click:Connect(function() Config.AutoRetreat = not Config.AutoRetreat; set(bAutoRetreat, Config.AutoRetreat, "🛡️ Né: BẬT", "🛡️ Né: TẮT") end)
 bESP.MouseButton1Click:Connect(function() Config.ESP = not Config.ESP; set(bESP, Config.ESP, "ESP: BAT", "ESP: TAT"); if not Config.ESP then clearESP() end end)
 
 bTp.MouseButton1Click:Connect(function()
@@ -710,10 +632,11 @@ bBack.MouseButton1Click:Connect(function()
 end)
 
 track(RunService.RenderStepped:Connect(function()
-    if currentAIState == "SAFE" then title.Text = "🤖 AI: (^_^) AN TOÀN"; title.TextColor3 = Color3.fromRGB(0, 255, 100)
-    elseif currentAIState == "WARNING" then title.Text = "🤖 AI: (O_O) NGUY HIỂM"; title.TextColor3 = Color3.fromRGB(255, 200, 0)
-    elseif currentAIState == "DANGER" then title.Text = "🤖 AI: (>_<) NÉ ĐÂY!"; title.TextColor3 = Color3.fromRGB(255, 50, 50)
-    elseif currentAIState == "FIGHT" then title.Text = "🤖 AI: (ง'̀-'́)ง CHIẾN"; title.TextColor3 = Color3.fromRGB(0, 255, 255) end
+    if currentDodgeState == "SAFE" then title.Text = "⚡ DODGE: SAFE"; title.TextColor3 = Color3.fromRGB(0, 255, 100)
+    elseif currentDodgeState == "WARNING" then title.Text = "⚡ DODGE: 5S RETREAT"; title.TextColor3 = Color3.fromRGB(255, 200, 0)
+    elseif currentDodgeState == "DANGER" then title.Text = "⚡ DODGE: DMG EVADE"; title.TextColor3 = Color3.fromRGB(255, 50, 50)
+    elseif currentDodgeState == "SKILL" then title.Text = "⚡ DODGE: SKILL!"; title.TextColor3 = Color3.fromRGB(255, 80, 220)
+    elseif currentDodgeState == "FIGHT" then title.Text = "⚡ DODGE: FIGHT"; title.TextColor3 = Color3.fromRGB(0, 255, 255) end
 
     local ch = p.Character; if not ch then return end
     local h = ch:FindFirstChildOfClass("Humanoid"); local rp = ch:FindFirstChild("HumanoidRootPart")
