@@ -1,4 +1,4 @@
--- VIP CYBER AI EDITION v5.8 (Siêu Mượt - Fix Lỗi Executor Mobile)
+-- VIP CYBER AI EDITION v5.8 (Siêu Mượt - Fix Lỗi Executor Mobile + Anti-Stun Battlegrounds)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -24,7 +24,7 @@ local oldMenu = pg:FindFirstChild("VipMenu")
 if oldMenu then oldMenu:Destroy() end
 
 local Config = {
-    Lock = false, Fly = false, Fast = false, Noclip = false, ESP = false,
+    Lock = false, Fly = false, Fast = false, Noclip = false, ESP = false, NoRagdoll = false,
     RunSpeed = 50, FlySpeed = 60,
     AutoRetreat = true,        
     PredictiveRange = 60,      
@@ -113,11 +113,9 @@ local function getNearestThreat()
     return nearest, nearestDist
 end
 
--- Hàm nhận diện Di Chuyển hoặc Dùng Skill siêu chuẩn (Fix cho cả Mobile)
 local function isUserMovingOrAttacking()
     if not Humanoid or not Humanoid.Parent then return false end
     
-    -- 1. Check bàn phím (PC)
     if UIS:IsKeyDown(Enum.KeyCode.W) or UIS:IsKeyDown(Enum.KeyCode.A) or 
        UIS:IsKeyDown(Enum.KeyCode.S) or UIS:IsKeyDown(Enum.KeyCode.D) or
        UIS:IsKeyDown(Enum.KeyCode.Up) or UIS:IsKeyDown(Enum.KeyCode.Down) or
@@ -125,14 +123,12 @@ local function isUserMovingOrAttacking()
         return true
     end
     
-    -- 2. Check cần gạt (Mobile) hoặc Tốc độ di chuyển
     if Humanoid.MoveDirection.Magnitude > 0.1 then return true end
     if Root and Root.Parent then
         local vel = Root.AssemblyLinearVelocity
         if Vector3.new(vel.X, 0, vel.Z).Magnitude > 2 then return true end
     end
     
-    -- 3. Check xem có đang vung đòn/dùng skill không
     local animator = Humanoid:FindFirstChildOfClass("Animator")
     if animator then
         for _, tr in ipairs(animator:GetPlayingAnimationTracks()) do
@@ -154,11 +150,8 @@ local function doRetreat(isContinuous)
     if not Config.AutoRetreat then return end
     if not Root or not Root.Parent then return end
     
-    -- Nếu KHÔNG phải bị đánh (địch lại gần)
     if not isContinuous then
-        -- Nếu đang di chuyển/đánh -> KHÔNG TELE
         if isUserMovingOrAttacking() then return end
-        -- Nếu mới bỏ tay ra chưa đủ 3 giây -> KHÔNG TELE (Ý tưởng của anh)
         if (os.clock() - lastMoveTime) < 3.0 then return end
     end
     
@@ -239,7 +232,6 @@ local function setupHeartbeatAI()
             return
         end
 
-        -- Nếu đang di chuyển HOẶC mới bỏ nút chưa đủ 3s -> Hiện mặt CHIẾN
         if isUserMovingOrAttacking() or (os.clock() - lastMoveTime) < 3.0 then
             currentAIState = "FIGHT"
             return
@@ -321,7 +313,7 @@ local function findT()
 end
 
 --========================================
--- UI
+-- UI (Giữ nguyên khung 100% + thêm nút Không Ngã)
 --========================================
 local BASE_W = 290; local BASE_H = 215
 local g = Instance.new("ScreenGui")
@@ -413,12 +405,12 @@ local function slider(label, y, min, max, init, cb)
     end end)
 end
 
-local bLock  = mk("Lock On",      6,   4, 90)
-local bSave  = mk("Lưu Điểm",   100,   4, 90)
-local bAutoRetreat = mk("🛡️ Tự Lùi", 194, 4, 90) 
+local bLock        = mk("Lock On",      6,   4, 90)
+local bSave        = mk("Lưu Điểm",   100,   4, 90)
+local bAutoRetreat = mk("🛡️ Tự Lùi", 194,   4, 90) 
 
-local bFast  = mk("Chạy Nhanh",   6,  30, 90)
-local bBack  = mk("Về Điểm",    100,  30, 90)
+local bFast        = mk("Chạy Nhanh",   6,  30, 90)
+local bBack        = mk("Về Điểm",    100,  30, 90)
 
 local lblR = Instance.new("TextLabel", cont)
 lblR.Size = UDim2.new(0, 90, 0, 12); lblR.Position = UDim2.new(0, 194, 0, 30); lblR.BackgroundTransparency = 1
@@ -451,10 +443,11 @@ end)
 slider("Tốc độ bay", 60, 20, 300, 60, function(v) Config.FlySpeed = v end)
 slider("Tốc độ chạy", 96, 16, 200, 50, function(v) Config.RunSpeed = v end)
 
-local bFly    = mk("Bay",          6, 132, 90)
-local bNoclip = mk("Xuyên Map",  100, 132, 90)
-local bTp     = mk("Dịch Chuyển",  6, 158, 90)
-local bESP    = mk("ESP Kẻ Địch",100, 158, 90)
+local bFly       = mk("Bay",          6, 132, 90)
+local bNoclip    = mk("Xuyên Map",  100, 132, 90)
+local bNoRagdoll = mk("Không Ngã",  194, 132, 90) -- Nút mới nằm gọn ở cột 3 dòng dưới
+local bTp        = mk("Dịch Chuyển",  6, 158, 90)
+local bESP       = mk("ESP Kẻ Địch",100, 158, 90)
 
 local resizeHandle = Instance.new("TextButton", f)
 resizeHandle.Size = UDim2.new(0, 20, 0, 20)
@@ -564,6 +557,7 @@ end)
 
 bFast.MouseButton1Click:Connect(function() Config.Fast = not Config.Fast; set(bFast, Config.Fast, "Chạy Nhanh: BAT", "Chạy Nhanh: TAT") end)
 bNoclip.MouseButton1Click:Connect(function() Config.Noclip = not Config.Noclip; set(bNoclip, Config.Noclip, "Xuyên Map: BAT", "Xuyên Map: TAT") end)
+bNoRagdoll.MouseButton1Click:Connect(function() Config.NoRagdoll = not Config.NoRagdoll; set(bNoRagdoll, Config.NoRagdoll, "Không Ngã: BAT", "Không Ngã: TAT") end)
 
 bTp.MouseButton1Click:Connect(function()
     if os.clock() - lastTp < 0.1 then return end; lastTp = os.clock()
@@ -591,11 +585,72 @@ bAutoRetreat.MouseButton1Click:Connect(function()
     set(bAutoRetreat, Config.AutoRetreat, "🛡️ BẬT", "🛡️ TẮT") 
 end)
 
+-- CƠ CHẾ CHỐNG KHỐNG CHẾ / NẰM ĐẤT CHUYÊN TRỊ GAME CHIẾN TRƯỜNG (BATTLEGROUNDS)
+local stunKeywords = {"stun", "ragdoll", "knock", "down", "freeze", "grab", "bind", "slow", "disable", "hitstun", "nojump", "nowalk"}
+local function cleanBattlegroundStuns(ch, h)
+    -- 1. Chặn trạng thái vật lý ngã/nằm đất của Roblox
+    if not Config.Fly and h.PlatformStand then
+        h.PlatformStand = false
+    end
+    local state = h:GetState()
+    if state == Enum.HumanoidStateType.Ragdoll or state == Enum.HumanoidStateType.FallingDown or state == Enum.HumanoidStateType.Physics then
+        h:ChangeState(Enum.HumanoidStateType.GettingUp)
+    end
+    
+    -- 2. Mở khóa tốc độ di chuyển và nhảy nếu bị game ép về 0
+    if not Config.Fast and h.WalkSpeed < 16 then
+        h.WalkSpeed = 16
+    end
+    if h.JumpPower < 50 and h.UseJumpPower then
+        h.JumpPower = 50
+    elseif h.JumpHeight < 7.2 and not h.UseJumpPower then
+        h.JumpHeight = 7.2
+    end
+
+    -- 3. Xóa các Attribute (thuộc tính) gây choáng/ngã gắn trên Character & Humanoid
+    for attrName, _ in pairs(ch:GetAttributes()) do
+        local low = string.lower(attrName)
+        for _, kw in ipairs(stunKeywords) do
+            if string.find(low, kw) then
+                ch:SetAttribute(attrName, nil)
+                break
+            end
+        end
+    end
+    for attrName, _ in pairs(h:GetAttributes()) do
+        local low = string.lower(attrName)
+        for _, kw in ipairs(stunKeywords) do
+            if string.find(low, kw) then
+                h:SetAttribute(attrName, nil)
+                break
+            end
+        end
+    end
+
+    -- 4. Xóa các Value/Folder/Tag khống chế (cách TSB, Jujutsu Shenanigans hay dùng)
+    for _, child in ipairs(ch:GetChildren()) do
+        if child:IsA("ValueBase") or child:IsA("Folder") or child:IsA("Accessory") then
+            local low = string.lower(child.Name)
+            for _, kw in ipairs(stunKeywords) do
+                if string.find(low, kw) then
+                    child:Destroy()
+                    break
+                end
+            end
+        end
+    end
+end
+
 -- LOOPS
 RunService.RenderStepped:Connect(function()
     local ch = p.Character; if not ch then return end
     local h = ch:FindFirstChildOfClass("Humanoid"); local rp = ch:FindFirstChild("HumanoidRootPart")
     if not h or not rp then return end
+    
+    if Config.NoRagdoll then
+        cleanBattlegroundStuns(ch, h)
+    end
+    
     if Config.Noclip then for _, pt in pairs(ch:GetDescendants()) do if pt:IsA("BasePart") then pt.CanCollide = false end end end
     if rp.Position.Y < -50 then rp.CFrame = CFrame.new(0, 50, 0); rp.AssemblyLinearVelocity = Vector3.new(0,0,0) end
     if Config.Lock and tgt and tgt.Root and tgt.Root.Parent then
@@ -637,8 +692,9 @@ RunService.Heartbeat:Connect(function()
 end)
 
 p.CharacterAdded:Connect(function()
-    Config.Lock, Config.Fly, Config.Fast, Config.Noclip = false, false, false, false
+    Config.Lock, Config.Fly, Config.Fast, Config.Noclip, Config.NoRagdoll = false, false, false, false, false
     set(bLock, false, "Lock On: BAT", "Lock On: TAT"); set(bFly, false, "Bay: BAT", "Bay: TAT")
     set(bFast, false, "Chạy Nhanh: BAT", "Chạy Nhanh: TAT"); set(bNoclip, false, "Xuyên Map: BAT", "Xuyên Map: TAT")
+    set(bNoRagdoll, false, "Không Ngã: BAT", "Không Ngã: TAT")
     flyBV, flyBG, tgt = nil, nil, nil; upBtn.Visible, dnBtn.Visible = false, false
 end)
