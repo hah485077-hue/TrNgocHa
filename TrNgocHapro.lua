@@ -1,4 +1,4 @@
--- VIP CYBER AI EDITION v6.6 (Full + Typewriter AI + Resize UIScale)
+-- VIP CYBER AI EDITION v6.9 (Slider Tốc Ngã Max 150 + Anti-Ragdoll + AI Context)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -23,7 +23,8 @@ end
 if pg:FindFirstChild("VipMenu") then pg.VipMenu:Destroy() end
 
 local Config = {
-    Lock = false, Fly = false, Fast = false, Noclip = false, ESP = false, NoRagdoll = false,
+    Lock = false, Fly = false, Fast = false, Noclip = false, ESP = false,
+    NoRagdoll = false, FallBoost = true, FallBoostSpeed = 110,
     RunSpeed = 50, FlySpeed = 60, AutoRetreat = true,
     PredictiveRange = 60, SafeDistance = 30, RetreatDistance = 40, SoundEnabled = true
 }
@@ -35,16 +36,18 @@ local tgt, flyBV, flyBG, savedPos, diedConn = nil, nil, nil, nil, nil
 local upS, dnS = 0, 0
 local espGuis = {}
 local currentAIState = "SAFE"
+local isRagdolledNow = false
 
--- ============ BỘ NÃO TỰ HỌC THÓI QUEN & TIẾN HÓA ============
+-- ============ BỘ NÃO AI NÂNG CẤP (CONTEXT + THÓI QUEN + TIẾN HÓA) ============
 local MEM_FILE = "TrNgocHa_AI_Brain.json"
 local AIBrain = {
     CallName = "Anh yêu",
     Level = 1,
     Exp = 0,
     CustomReplies = {},
-    Habits = { Aggressive = 0, Tactical = 0, ChatCount = 0, Kills = 0 },
-    WordFreq = {}
+    Habits = { Aggressive = 0, Tactical = 0, ChatCount = 0, Kills = 0, Ragdolls = 0 },
+    WordFreq = {},
+    RecentHistory = {}
 }
 
 pcall(function()
@@ -57,6 +60,7 @@ pcall(function()
             AIBrain.CustomReplies = d.CustomReplies or {}
             AIBrain.Habits = d.Habits or AIBrain.Habits
             AIBrain.WordFreq = d.WordFreq or {}
+            AIBrain.RecentHistory = d.RecentHistory or {}
         end
     end
 end)
@@ -70,34 +74,31 @@ end
 local aiReplyLabel
 local lastAutoTalk = 0
 local aiTypeToken = 0
+local currentFullText = ""
 
 local function aiSay(text, instant)
     if not aiReplyLabel then return end
     local prefix = string.format("🤖[Lv.%d] ", AIBrain.Level or 1)
+    currentFullText = prefix .. text
     aiTypeToken += 1
     local myToken = aiTypeToken
     if instant then
-        aiReplyLabel.Text = prefix .. text
+        aiReplyLabel.Text = currentFullText
         return
     end
     task.spawn(function()
-        local i = 0
-        local len = #text
+        local i, len = 0, #text
         while i < len do
             if aiTypeToken ~= myToken then return end
-            local byte = string.byte(text, i + 1)
-            local step = 1
-            if byte >= 240 then step = 4
-            elseif byte >= 224 then step = 3
-            elseif byte >= 192 then step = 2 end
+            local b = string.byte(text, i + 1)
+            local step = b >= 240 and 4 or (b >= 224 and 3 or (b >= 192 and 2 or 1))
             i = math.min(len, i + step)
             aiReplyLabel.Text = prefix .. string.sub(text, 1, i)
-            task.wait(0.022)
+            task.wait(0.018)
         end
     end)
 end
 
--- Hàm tích lũy kinh nghiệm để bé tự khôn lên từng ngày
 local function gainExp(amount, silent)
     AIBrain.Exp = AIBrain.Exp + amount
     local need = AIBrain.Level * 25
@@ -106,7 +107,7 @@ local function gainExp(amount, silent)
         AIBrain.Level = AIBrain.Level + 1
         saveBrain()
         if not silent then
-            aiSay("Yay! Bé vừa tiến hóa lên Lv." .. AIBrain.Level .. " rồi nè, hiểu Anh yêu hơn xíu nữa rồi đó! (ﾉ≧∀≦)ﾉ✨")
+            aiSay("Yay! Bé lên Lv." .. AIBrain.Level .. " rồi, đọc tình huống chuẩn hơn nữa nha! ♥")
         end
         return true
     end
@@ -114,7 +115,6 @@ local function gainExp(amount, silent)
     return false
 end
 
--- Hàm tự phân tích thói quen của Anh yêu
 local function getFavoriteWord()
     local bestW, bestC = nil, 1
     for w, c in pairs(AIBrain.WordFreq) do
@@ -124,6 +124,8 @@ local function getFavoriteWord()
 end
 
 local function learnFromText(raw)
+    table.insert(AIBrain.RecentHistory, raw)
+    while #AIBrain.RecentHistory > 8 do table.remove(AIBrain.RecentHistory, 1) end
     for w in string.lower(raw):gmatch("[%a\128-\255]+") do
         if #w >= 2 then
             AIBrain.WordFreq[w] = (AIBrain.WordFreq[w] or 0) + 1
@@ -134,12 +136,19 @@ end
 local function getPlayStyleNote()
     local h = AIBrain.Habits
     if h.Aggressive > h.Tactical + 2 then
-        return "Anh yêu đúng chuẩn chiến thần hổ báo luôn á (ง'̀-'́)ง🔥"
+        return "Anh yêu đánh hổ báo hết cỡ luôn, chống ngã bật sẵn rồi!"
     elseif h.Tactical > h.Aggressive + 2 then
-        return "Anh yêu đánh kiểu sát thủ thoắt ẩn thoắt hiện cuốn ghê (｡•̀ᴗ-)✧"
+        return "Anh yêu đánh bắt bài lách combo cực mượt."
     else
-        return "Anh yêu công thủ toàn diện không ai làm lại luôn (๑˃ᴗ˂)ﻭ"
+        return "Anh yêu công thủ đều tay, né + phản đòn rất ngọt."
     end
+end
+
+local function hasAny(str, list)
+    for _, kw in ipairs(list) do
+        if string.find(str, kw, 1, true) then return true end
+    end
+    return false
 end
 
 local function processAIChat(msg)
@@ -149,17 +158,23 @@ local function processAIChat(msg)
     learnFromText(raw)
     local low = string.lower(raw)
 
-    -- 1. Dạy bé câu mới: "dạy: từ khóa = câu trả lời"
     local k, v = raw:match("^[Dd][ẠạAa][Yy]%s*:%s*(.-)%s*=%s*(.+)$")
     if k and v then
         AIBrain.CustomReplies[string.lower(k)] = v
         if not gainExp(15, false) then
-            aiSay("Bé khắc cốt ghi tâm lời Anh yêu dạy rồi nè! (≧◡≦)♡")
+            aiSay("Bé lưu câu '" .. k .. "' vào não rồi nè Anh yêu ♥")
         end
         return
     end
 
-    -- 2. Kiểm tra kiến thức Anh yêu đã dạy
+    local delKey = raw:match("^[Qq][Uu][ÊêEe][Nn]%s*:%s*(.+)$")
+    if delKey then
+        AIBrain.CustomReplies[string.lower(delKey)] = nil
+        saveBrain()
+        aiSay("Dạ bé xóa '" .. delKey .. "' khỏi bộ nhớ rồi.")
+        return
+    end
+
     for key, ans in pairs(AIBrain.CustomReplies) do
         if string.find(low, key, 1, true) then
             gainExp(5, true)
@@ -168,35 +183,39 @@ local function processAIChat(msg)
         end
     end
 
-    -- 3. Hỏi xem bé đã học được gì về Anh yêu
-    if string.find(low, "hiểu anh") or string.find(low, "thói quen") or string.find(low, "học được") or string.find(low, "thông minh") then
+    if hasAny(low, {"hiểu anh", "thói quen", "học được", "thông minh", "stats", "trạng thái"}) then
         gainExp(8, true)
+        local hp = (Humanoid and Humanoid.Health > 0) and math.floor(Humanoid.Health) or 0
         local fav = getFavoriteWord()
-        local extra = fav and (" hay nhắc từ '" .. fav .. "',") or ""
-        aiSay("Bé biết" .. extra .. " hạ " .. (AIBrain.Habits.Kills or 0) .. " địch rồi. " .. getPlayStyleNote())
+        local favTxt = fav and (" từ tủ '" .. fav .. "',") or ""
+        aiSay(string.format("HP %d | Ngã %d | Kill %d | Tốc ngã %d |%s %s",
+            hp, AIBrain.Habits.Ragdolls or 0, AIBrain.Habits.Kills or 0, Config.FallBoostSpeed, favTxt, getPlayStyleNote()))
         return
     end
 
-    -- 4. Phản hồi cảm xúc thông minh & tiến hóa theo Level
-    local leveled = gainExp(6, false)
+    local leveled = gainExp(7, false)
     if leveled then return end
 
-    if string.find(low, "buồn") or string.find(low, "mệt") or string.find(low, "chán") or string.find(low, "nhớ") then
-        aiSay("Thương Anh yêu quá à, lại đây bé ôm cái cho hết mệt nè (っ˘̩╭╮˘̩)っ💖")
-    elseif string.find(low, "yêu") or string.find(low, "thương") or string.find(low, "xinh") or string.find(low, "giỏi") or string.find(low, "ngoan") then
-        aiSay("Hihi nghe Anh yêu khen mà tim bé đập thình thịch luôn á~ Yêu Anh yêu nhất! (⁄ ⁄•⁄ω⁄•⁄ ⁄)♡")
-    elseif string.find(low, "chào") or string.find(low, "hi") or string.find(low, "hello") or string.find(low, "ơi") then
-        aiSay("Dạ bé có mặt liền nè Anh yêu ơi! Hôm nay quẩy tung map nha (ﾉ◕ヮ◕)ﾉ*:･ﾟ✧")
-    elseif string.find(low, "đánh") or string.find(low, "solo") or string.find(low, "chiến") or string.find(low, "giết") then
-        aiSay("Bật Không Ngã lên rồi cho tụi nó biết tay đi Anh yêu! " .. getPlayStyleNote())
+    local lowHp = Humanoid and Humanoid.MaxHealth > 0 and (Humanoid.Health / Humanoid.MaxHealth) < 0.35
+    if isRagdolledNow or hasAny(low, {"ngã", "choáng", "stun", "kẹt", "lag"}) then
+        aiSay("Đang ép đứng dậy + Tốc ngã " .. Config.FallBoostSpeed .. " cho Anh yêu thoát combo!")
+    elseif lowHp and hasAny(low, {"máu", "yếu", "chạy", "nguy"}) then
+        aiSay("Máu còn thấp đó Anh yêu, ưu tiên Tự Lùi rồi hồi lại nha!")
+    elseif hasAny(low, {"buồn", "mệt", "chán", "nhớ"}) then
+        aiSay("Thương Anh yêu quá, bé ôm cái cho bớt mệt nè ♥")
+    elseif hasAny(low, {"yêu", "thương", "xinh", "giỏi", "ngoan"}) then
+        aiSay("Hihi nghe Anh yêu khen là bé có thêm sức canh lưng liền ♥")
+    elseif hasAny(low, {"chào", "hi", "hello", "ơi"}) then
+        aiSay("Bé nghe nè Anh yêu! Hôm nay quẩy tung map luôn.")
+    elseif hasAny(low, {"đánh", "solo", "chiến", "giết", "vả"}) then
+        aiSay("Khóa mục tiêu + Tốc ngã " .. Config.FallBoostSpeed .. " sẵn sàng, lên đi Anh yêu!")
     else
-        local smartReplies = {
-            "Bé đang âm thầm ghi nhớ từng thói quen của Anh yêu để ngày càng khôn hơn nè (｡•̀ᴗ-)✧",
-            "Có bé ở đây canh lưng rồi, Anh yêu cứ thoải mái thể hiện đi nha~ (≧◡≦)",
+        local replies = {
+            "Bé đang bám sát HP, stun và thói quen của Anh yêu đây.",
             getPlayStyleNote(),
-            "Anh yêu dạy thêm cho bé bằng 'dạy: từ = câu' để bé thông minh hơn nữa nha (◕‿◕✿)"
+            "Muốn bé trả lời câu riêng thì gõ: dạy: từ = câu nha Anh yêu."
         }
-        aiSay(smartReplies[math.random(1, #smartReplies)])
+        aiSay(replies[math.random(1, #replies)])
     end
 end
 
@@ -223,7 +242,33 @@ local function createSpaceTear(position, lookVector)
     end)
 end
 
--- ============ AI CHIẾN ĐẤU ============
+-- ============ AI CHIẾN ĐẤU & CHỐNG NGÃ ============
+local stunKeywords = {"stun", "ragdoll", "knock", "down", "freeze", "grab", "bind", "slow", "disable", "hitstun", "nojump", "nowalk"}
+
+local function checkIsRagdolled(char, hum)
+    if not char or not hum then return false end
+    local st = hum:GetState()
+    if st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Physics then
+        return true
+    end
+    if hum.PlatformStand and not Config.Fly then return true end
+    for attr in pairs(char:GetAttributes()) do
+        local low = string.lower(attr)
+        for _, kw in ipairs(stunKeywords) do
+            if string.find(low, kw, 1, true) then return true end
+        end
+    end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("ValueBase") or child:IsA("Folder") then
+            local low = string.lower(child.Name)
+            for _, kw in ipairs(stunKeywords) do
+                if string.find(low, kw, 1, true) then return true end
+            end
+        end
+    end
+    return false
+end
+
 local function getNearestThreat()
     if not Root or not Root.Parent then return nil, math.huge end
     local nearest, nearestDist = nil, math.huge
@@ -287,18 +332,35 @@ local function setupCharacter(char)
         lastHealth = newHealth
         if dmg > 0 then
             lastDamageTime = os.clock()
-            if os.clock() - lastAutoTalk > 9 then
+            if os.clock() - lastAutoTalk > 8 then
                 lastAutoTalk = os.clock()
-                aiSay("Á có đứa đánh trộm Anh yêu kìa! Phản đòn lại nó đi (>_<)💢")
+                if newHealth / math.max(1, Humanoid.MaxHealth) < 0.35 then
+                    aiSay("Máu tụt mạnh rồi Anh yêu, lùi gấp đi!")
+                else
+                    aiSay("Bị đánh trúng rồi, phản đòn lại liền!")
+                end
             end
             if Config.AutoRetreat then task.spawn(function() doRetreat(true) end) end
         end
     end)
 
     if HeartbeatConn then HeartbeatConn:Disconnect() end
-    local lastCheck = 0
+    local lastCheck, prevRagdoll = 0, false
     HeartbeatConn = RunService.Heartbeat:Connect(function()
-        if not Root or not Root.Parent or not Config.AutoRetreat then currentAIState = "SAFE" return end
+        if not Character or not Humanoid or not Root or not Root.Parent then return end
+        local rag = checkIsRagdolled(Character, Humanoid)
+        isRagdolledNow = rag
+        if rag and not prevRagdoll then
+            AIBrain.Habits.Ragdolls = (AIBrain.Habits.Ragdolls or 0) + 1
+            saveBrain()
+            if os.clock() - lastAutoTalk > 6 then
+                lastAutoTalk = os.clock()
+                aiSay(Config.FallBoost and ("Bị ngã rồi, vọt tốc " .. Config.FallBoostSpeed .. " thoát combo!") or "Bị ngã kìa Anh yêu!")
+            end
+        end
+        prevRagdoll = rag
+
+        if not Config.AutoRetreat then currentAIState = "SAFE" return end
         local now = os.clock()
         if now - lastDamageTime < 0.4 then currentAIState = "DANGER" return end
         if now - lastCheck < 0.1 then return end
@@ -406,16 +468,25 @@ local function mk(txt, x, y, w)
 end
 
 local activeSlider = nil
-track(UIS.InputChanged:Connect(function(inp) if activeSlider then activeSlider(inp.Position.X) end end))
-track(UIS.InputEnded:Connect(function() activeSlider = nil end))
+track(UIS.InputChanged:Connect(function(inp)
+    if activeSlider and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+        activeSlider(inp.Position.X)
+    end
+end))
+track(UIS.InputEnded:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+        activeSlider = nil
+        f.Draggable = true
+    end
+end))
 
 local function slider(label, y, min, max, init, cb)
     local lbl = Instance.new("TextLabel", cont)
-    lbl.Size = UDim2.new(1, -12, 0, 14); lbl.Position = UDim2.new(0, 6, 0, y); lbl.BackgroundTransparency = 1
+    lbl.Size = UDim2.new(1, -12, 0, 13); lbl.Position = UDim2.new(0, 6, 0, y); lbl.BackgroundTransparency = 1
     lbl.Text = label .. ": " .. init; lbl.TextColor3 = Color3.fromRGB(0,255,255); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 9; lbl.TextXAlignment = Enum.TextXAlignment.Left
 
-    local tr = Instance.new("Frame", cont)
-    tr.Size = UDim2.new(1, -12, 0, 10); tr.Position = UDim2.new(0, 6, 0, y + 15); tr.BackgroundColor3 = Color3.fromRGB(30,30,45)
+    local tr = Instance.new("TextButton", cont)
+    tr.Size = UDim2.new(1, -12, 0, 10); tr.Position = UDim2.new(0, 6, 0, y + 13); tr.BackgroundColor3 = Color3.fromRGB(30,30,45); tr.Text = ""
     Instance.new("UICorner", tr).CornerRadius = UDim.new(0,5)
     local fill = Instance.new("Frame", tr)
     fill.Size = UDim2.new((init-min)/(max-min), 0, 1, 0); fill.BackgroundColor3 = Color3.fromRGB(0,200,255)
@@ -423,12 +494,22 @@ local function slider(label, y, min, max, init, cb)
     local hd2 = Instance.new("TextButton", tr)
     hd2.Size = UDim2.new(0, 14, 0, 14); hd2.Position = UDim2.new((init-min)/(max-min), -7, 0.5, -7)
     hd2.BackgroundColor3 = Color3.fromRGB(255,255,255); hd2.Text = ""; Instance.new("UICorner", hd2).CornerRadius = UDim.new(1,0)
-    hd2.MouseButton1Down:Connect(function() activeSlider = function(x)
-        local r = math.clamp((x - tr.AbsolutePosition.X) / tr.AbsoluteSize.X, 0, 1)
+
+    local function upd(x)
+        local r = math.clamp((x - tr.AbsolutePosition.X) / math.max(1, tr.AbsoluteSize.X), 0, 1)
         local v = math.floor(min + r * (max - min))
         fill.Size = UDim2.new(r, 0, 1, 0); hd2.Position = UDim2.new(r, -7, 0.5, -7)
         lbl.Text = label .. ": " .. v; cb(v)
-    end end)
+    end
+    local function beginDrag(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            f.Draggable = false
+            upd(inp.Position.X)
+            activeSlider = upd
+        end
+    end
+    tr.InputBegan:Connect(beginDrag)
+    hd2.InputBegan:Connect(beginDrag)
 end
 
 local bLock        = mk("Lock On",      6,   4, 90)
@@ -447,44 +528,58 @@ local fillR = Instance.new("Frame", trR)
 fillR.Size = UDim2.new(0.333, 0, 1, 0); fillR.BackgroundColor3 = Color3.fromRGB(0,200,255); Instance.new("UICorner", fillR).CornerRadius = UDim.new(0,5)
 trR.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+        f.Draggable = false
         local function upd(x)
-            local r = math.clamp((x - trR.AbsolutePosition.X) / trR.AbsoluteSize.X, 0, 1)
+            local r = math.clamp((x - trR.AbsolutePosition.X) / math.max(1, trR.AbsoluteSize.X), 0, 1)
             local v = math.floor(15 + r * 45); fillR.Size = UDim2.new(r, 0, 1, 0); lblR.Text = "Phạm vi: " .. v; Config.SafeDistance = v
         end
         upd(inp.Position.X); activeSlider = upd
     end
 end)
 
-slider("Tốc độ bay", 58, 20, 300, 60, function(v) Config.FlySpeed = v end)
-slider("Tốc độ chạy", 90, 16, 200, 50, function(v) Config.RunSpeed = v end)
+slider("Tốc độ bay", 56, 20, 300, 60, function(v) Config.FlySpeed = v end)
+slider("Tốc độ chạy", 84, 16, 200, 50, function(v) Config.RunSpeed = v end)
 
-local bFly       = mk("Bay",          6, 124, 90)
-local bNoclip    = mk("Xuyên Map",  100, 124, 90)
-local bNoRagdoll = mk("Không Ngã",  194, 124, 90)
-local bTp        = mk("Dịch Chuyển",  6, 150, 90)
-local bESP       = mk("ESP Kẻ Địch",100, 150, 90)
+local bFly       = mk("Bay",          6, 114, 90)
+local bNoclip    = mk("Xuyên Map",  100, 114, 90)
+local bNoRagdoll = mk("Không Ngã",  194, 114, 90)
+local bTp        = mk("Dịch Chuyển",  6, 140, 90)
+local bESP       = mk("ESP Kẻ Địch",100, 140, 90)
+
+-- Thanh kéo tốc độ khi ngã (max 150) ngay dưới cột Không Ngã
+slider("⚡ Tốc ngã", 164, 20, 150, Config.FallBoostSpeed, function(v)
+    Config.FallBoostSpeed = v
+    Config.FallBoost = true
+    Config.NoRagdoll = true
+end)
 
 -- KHUNG TRÒ CHUYỆN VỚI BÉ AI
 local chatBoxFrame = Instance.new("Frame", cont)
-chatBoxFrame.Size = UDim2.new(1, -12, 0, 58); chatBoxFrame.Position = UDim2.new(0, 6, 0, 178)
+chatBoxFrame.Size = UDim2.new(1, -12, 0, 48); chatBoxFrame.Position = UDim2.new(0, 6, 0, 194)
 chatBoxFrame.BackgroundColor3 = Color3.fromRGB(22, 18, 38)
 Instance.new("UICorner", chatBoxFrame).CornerRadius = UDim.new(0, 8)
 local chatStroke = Instance.new("UIStroke", chatBoxFrame); chatStroke.Thickness = 1.2; chatStroke.Color = Color3.fromRGB(255, 100, 200)
 
 aiReplyLabel = Instance.new("TextLabel", chatBoxFrame)
-aiReplyLabel.Size = UDim2.new(1, -10, 0, 28); aiReplyLabel.Position = UDim2.new(0, 5, 0, 2); aiReplyLabel.BackgroundTransparency = 1
+aiReplyLabel.Size = UDim2.new(1, -10, 0, 22); aiReplyLabel.Position = UDim2.new(0, 5, 0, 2); aiReplyLabel.BackgroundTransparency = 1
 aiReplyLabel.TextColor3 = Color3.fromRGB(255, 180, 230); aiReplyLabel.Font = Enum.Font.GothamBold; aiReplyLabel.TextSize = 9
 aiReplyLabel.TextWrapped = true; aiReplyLabel.TextXAlignment = Enum.TextXAlignment.Left
-aiSay("Bé ở đây với Anh yêu nè! Hỏi 'thói quen' để xem bé học được gì nha (≧◡≦)♡", true)
+aiSay("Bé ở đây với Anh yêu nè! Chạm chữ để xem nhanh.", true)
+track(aiReplyLabel.InputBegan:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+        aiTypeToken += 1
+        aiReplyLabel.Text = currentFullText
+    end
+end))
 
 local chatInput = Instance.new("TextBox", chatBoxFrame)
-chatInput.Size = UDim2.new(1, -54, 0, 22); chatInput.Position = UDim2.new(0, 5, 0, 32)
-chatInput.BackgroundColor3 = Color3.fromRGB(35, 30, 55); chatInput.PlaceholderText = "Tâm sự với bé (hoặc: dạy: từ = câu)..."
+chatInput.Size = UDim2.new(1, -54, 0, 20); chatInput.Position = UDim2.new(0, 5, 0, 25)
+chatInput.BackgroundColor3 = Color3.fromRGB(35, 30, 55); chatInput.PlaceholderText = "Tâm sự với bé (dạy: từ = câu)..."
 chatInput.Text = ""; chatInput.TextColor3 = Color3.fromRGB(255, 255, 255); chatInput.Font = Enum.Font.Gotham; chatInput.TextSize = 9
 chatInput.ClearTextOnFocus = false; Instance.new("UICorner", chatInput).CornerRadius = UDim.new(0, 5)
 
 local sendBtn = Instance.new("TextButton", chatBoxFrame)
-sendBtn.Size = UDim2.new(0, 42, 0, 22); sendBtn.Position = UDim2.new(1, -46, 0, 32)
+sendBtn.Size = UDim2.new(0, 42, 0, 20); sendBtn.Position = UDim2.new(1, -46, 0, 25)
 sendBtn.BackgroundColor3 = Color3.fromRGB(220, 60, 150); sendBtn.Text = "Gửi ♥"; sendBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 sendBtn.Font = Enum.Font.GothamBold; sendBtn.TextSize = 9; Instance.new("UICorner", sendBtn).CornerRadius = UDim.new(0, 5)
 
@@ -496,39 +591,33 @@ end
 sendBtn.MouseButton1Click:Connect(submitChat)
 chatInput.FocusLost:Connect(function(enter) if enter then submitChat() end end)
 
--- NÚT KÉO THU GỌN / PHÓNG TO Ở GÓC DƯỚI PHẢI
+-- NÚT KÉO THU GỌN / PHÓNG TO
 local resizeBtn = Instance.new("TextButton", f)
-resizeBtn.Size = UDim2.new(0, 22, 0, 22); resizeBtn.Position = UDim2.new(1, -20, 1, -20)
+resizeBtn.Size = UDim2.new(0, 26, 0, 26); resizeBtn.Position = UDim2.new(1, -22, 1, -22)
 resizeBtn.BackgroundColor3 = Color3.fromRGB(45, 35, 70); resizeBtn.Text = "◢"
-resizeBtn.TextColor3 = Color3.fromRGB(0, 255, 255); resizeBtn.Font = Enum.Font.GothamBold; resizeBtn.TextSize = 12; resizeBtn.ZIndex = 20
+resizeBtn.TextColor3 = Color3.fromRGB(0, 255, 255); resizeBtn.Font = Enum.Font.GothamBold; resizeBtn.TextSize = 13; resizeBtn.ZIndex = 20
 Instance.new("UICorner", resizeBtn).CornerRadius = UDim.new(0, 6)
 
 local resizing = false
 local startPos, startScale = Vector2.zero, 1
 track(resizeBtn.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-        resizing = true
-        f.Draggable = false
-        startPos = inp.Position
-        startScale = uiScale.Scale
+        resizing = true; f.Draggable = false; startPos = inp.Position; startScale = uiScale.Scale
     end
 end))
 track(UIS.InputChanged:Connect(function(inp)
     if resizing and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
         local delta = inp.Position - startPos
-        local nextScale = math.clamp(startScale + (delta.X + delta.Y) / 320, 0.55, 1.35)
-        uiScale.Scale = nextScale
+        uiScale.Scale = math.clamp(startScale + (delta.X + delta.Y) / 320, 0.55, 1.35)
     end
 end))
-local function endResize(inp)
+track(UIS.InputEnded:Connect(function(inp)
     if resizing and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
-        resizing = false
-        f.Draggable = true
+        resizing = false; f.Draggable = true
     end
-end
-track(UIS.InputEnded:Connect(endResize))
+end))
 
--- ============ XỬ LÝ NÚT BẤM & HỌC THÓI QUEN ============
+-- ============ XỬ LÝ NÚT BẤM ============
 local openBtn = Instance.new("TextButton", g)
 openBtn.Size = UDim2.new(0, 44, 0, 44); openBtn.Position = UDim2.new(0, 8, 0, 10)
 openBtn.BackgroundColor3 = Color3.fromRGB(20,20,40); openBtn.Text = "VIP"; openBtn.TextColor3 = Color3.fromRGB(0,255,255)
@@ -560,12 +649,10 @@ bLock.MouseButton1Click:Connect(function()
                 diedConn = h.Died:Connect(function()
                     Config.Lock = false; set(bLock, false, "Lock On: BAT", "Lock On: TAT"); cam.CameraType = Enum.CameraType.Custom; tgt = nil
                     AIBrain.Habits.Kills = (AIBrain.Habits.Kills or 0) + 1
-                    if not gainExp(12, false) then
-                        aiSay("Đỉnh quá Anh yêu ơi! Hạ gục đẹp mắt luôn (ﾉ◕ヮ◕)ﾉ*:･ﾟ✧")
-                    end
+                    if not gainExp(12, false) then aiSay("Hạ gục đẹp lắm Anh yêu ♥") end
                 end)
                 set(bLock, true, "Lock On: BAT", "Lock On: TAT"); cam.CameraType = Enum.CameraType.Scriptable; saveBrain()
-                aiSay("Đã khóa mục tiêu " .. t.Name .. " cho Anh yêu! (ง'̀-'́)ง")
+                aiSay("Đã khóa " .. t.Name .. "!")
             end
         else Config.Lock = false end
     else
@@ -584,7 +671,7 @@ bFly.MouseButton1Click:Connect(function()
             flyBV = Instance.new("BodyVelocity", rp); flyBV.MaxForce = Vector3.new(9e9, 9e9, 9e9)
             flyBG = Instance.new("BodyGyro", rp); flyBG.MaxTorque = Vector3.new(9e9, 9e9, 9e9); flyBG.P = 10000
         end
-        upBtn.Visible = true; dnBtn.Visible = true; aiSay("Bay lên trời cùng Anh yêu nào~ (ﾉ≧∀≦)ﾉ")
+        upBtn.Visible = true; dnBtn.Visible = true; aiSay("Bay lên thôi Anh yêu!")
     else
         set(bFly, false, "Bay: BAT", "Bay: TAT"); if h then h.PlatformStand = false end
         if flyBV then flyBV:Destroy() flyBV = nil end; if flyBG then flyBG:Destroy() flyBG = nil end
@@ -598,7 +685,7 @@ bNoRagdoll.MouseButton1Click:Connect(function()
     Config.NoRagdoll = not Config.NoRagdoll; set(bNoRagdoll, Config.NoRagdoll, "Không Ngã: BAT", "Không Ngã: TAT")
     if Config.NoRagdoll then
         AIBrain.Habits.Aggressive = (AIBrain.Habits.Aggressive or 0) + 1; saveBrain()
-        aiSay("Bật Không Ngã rồi, không ai làm khó được Anh yêu đâu! (•̀ᴗ•́)و ̑̑")
+        aiSay("Chống ngã bật rồi, ép đứng dậy liên tục!")
     end
 end)
 bAutoRetreat.MouseButton1Click:Connect(function()
@@ -622,7 +709,6 @@ bBack.MouseButton1Click:Connect(function()
     if savedPos and rp then rp.CFrame = CFrame.new(savedPos + Vector3.new(0, 3, 0)) end
 end)
 
-local stunKeywords = {"stun", "ragdoll", "knock", "down", "freeze", "grab", "bind", "slow", "disable", "hitstun", "nojump", "nowalk"}
 track(RunService.RenderStepped:Connect(function()
     if currentAIState == "SAFE" then title.Text = "🤖 AI: (^_^) AN TOÀN"; title.TextColor3 = Color3.fromRGB(0, 255, 100)
     elseif currentAIState == "WARNING" then title.Text = "🤖 AI: (O_O) NGUY HIỂM"; title.TextColor3 = Color3.fromRGB(255, 200, 0)
@@ -641,11 +727,11 @@ track(RunService.RenderStepped:Connect(function()
         end
         if not Config.Fast and h.WalkSpeed < 16 then h.WalkSpeed = 16 end
         for attr in pairs(ch:GetAttributes()) do
-            for _, kw in ipairs(stunKeywords) do if string.find(string.lower(attr), kw) then ch:SetAttribute(attr, nil) break end end
+            for _, kw in ipairs(stunKeywords) do if string.find(string.lower(attr), kw, 1, true) then ch:SetAttribute(attr, nil) break end end
         end
         for _, child in ipairs(ch:GetChildren()) do
             if child:IsA("ValueBase") or child:IsA("Folder") then
-                for _, kw in ipairs(stunKeywords) do if string.find(string.lower(child.Name), kw) then child:Destroy() break end end
+                for _, kw in ipairs(stunKeywords) do if string.find(string.lower(child.Name), kw, 1, true) then child:Destroy() break end end
             end
         end
     end
@@ -683,5 +769,16 @@ track(RunService.Heartbeat:Connect(function()
         flyBV.Velocity = hm + Vector3.new(0, u - d, 0)
         if hm.Magnitude > 0 then flyBG.CFrame = CFrame.new(rp.Position, rp.Position + hm) end
     end
-    if Config.Fast then h.WalkSpeed = Config.RunSpeed elseif h.WalkSpeed == Config.RunSpeed then h.WalkSpeed = 16 end
+
+    if Config.FallBoost and isRagdolledNow then
+        h.WalkSpeed = math.max(Config.FallBoostSpeed, Config.RunSpeed)
+        local md = h.MoveDirection
+        if md.Magnitude > 0.1 then
+            rp.AssemblyLinearVelocity = Vector3.new(md.X * Config.FallBoostSpeed, rp.AssemblyLinearVelocity.Y, md.Z * Config.FallBoostSpeed)
+        end
+    elseif Config.Fast then
+        h.WalkSpeed = Config.RunSpeed
+    elseif h.WalkSpeed == Config.RunSpeed or h.WalkSpeed == Config.FallBoostSpeed then
+        h.WalkSpeed = 16
+    end
 end))
