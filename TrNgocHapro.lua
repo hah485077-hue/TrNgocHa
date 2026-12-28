@@ -1,4 +1,4 @@
--- VIP CYBER EDITION v7.9 (Split Auto-Dodge + AFK Button + Classic Layout + Anti-Chain Tele)
+-- VIP CYBER EDITION v7.12 (TP Below Fly + Fixed Layout + Strict Solo/Aimed Dodge)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -32,12 +32,13 @@ end)
 
 local Config = {
     Lock = false, Fly = false, Fast = false, Noclip = false, ESP = false,
-    NoRagdoll = false, FallBoost = true, FallBoostSpeed = 110,
+    NoRagdoll = false, FallBoost = true, FallBoostSpeed = 50,
     RunSpeed = 50, FlySpeed = 60,
-    AutoRetreat = true,   -- Nút 1: Tự Né (skill + sát thương + dự đoán + môi trường)
-    AFKRetreat = true,    -- Nút 2: AFK (địch vào phạm vi khi đứng yên/AFK -> tele)
+    AutoRetreat = true,
+    AFKRetreat = false,
+    ScanRadius = 30,
     PredictiveRange = 80, SafeDistance = 30, RetreatDistance = 42,
-    IdleRetreatDelay = 5.0, PredictTime = 0.25,
+    PredictTime = 0.25,
     AimSensitivity = 78, AimDotThresh = 0.85, RayMissThresh = 9.0,
     SoundEnabled = true
 }
@@ -52,7 +53,7 @@ applyAimSensitivity(Config.AimSensitivity)
 
 local Character, Humanoid, Root
 local HealthConn, HeartbeatConn, RenderConn
-local lastGlobalTeleTime, lastDamageTime, lastMoveTime, lastTp = 0, 0, 0, 0
+local lastGlobalTeleTime, lastDamageTime, lastTp = 0, 0, 0
 local comboWatchUntil = 0
 local lastAttackerRoot = nil
 local dodgedMemory = {}
@@ -167,9 +168,34 @@ local function createSpaceTear(position, lookVector, endPosition, stateKey)
     if endPosition then spawnTearBurst(endPosition, lookVector, 0.78, theme) end
 end
 
--- ============ CHỐNG NGÃ & QUÉT MÔI TRƯỜNG ÍT NGUY HIỂM NHẤT ============
+-- ============ CHỐNG NGÃ & NHẬN DIỆN ĐÒN THẬT ============
 local stunKeywords = {"stun", "ragdoll", "knock", "down", "freeze", "grab", "bind", "slow", "disable", "hitstun", "nojump", "nowalk"}
 local skillKeywords = {"hitbox", "projectile", "bullet", "beam", "slash", "wave", "meteor", "orb", "blast", "shock", "missile", "spear", "arrow", "skill", "atk", "punch", "kick", "ground", "slam", "aoe", "zone", "spike", "rock", "pillar", "fire", "ice", "lightning"}
+local attackAnimKeywords = {"atk", "attack", "punch", "kick", "slash", "swing", "hit", "strike", "combo", "m1", "m2", "skill", "cast", "slam", "lunge", "dash", "heavy"}
+
+local function isEnemyActivelyAttacking(char)
+    if not char then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local animator = hum and hum:FindFirstChildOfClass("Animator")
+    if animator then
+        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+            if track.IsPlaying and track.WeightCurrent > 0.2 then
+                local low = string.lower(track.Name)
+                for _, kw in ipairs(attackAnimKeywords) do
+                    if string.find(low, kw, 1, true) then return true end
+                end
+            end
+        end
+    end
+    for _, inst in ipairs(char:GetChildren()) do
+        if inst:IsA("Tool") and inst:GetAttribute("Equipped") ~= false then
+            if inst:GetAttribute("Attacking") or inst:GetAttribute("Swinging") or inst:GetAttribute("HitboxActive") then
+                return true
+            end
+        end
+    end
+    return false
+end
 
 local function checkIsRagdolled(char, hum)
     if not char or not hum then return false end
@@ -214,7 +240,7 @@ local function segmentClosestDist(segStart, segEnd, point)
     return (point - (segStart + ab * t)).Magnitude, t
 end
 
-local function pickSafestEnvPosition(origin, preferredDir, stepDist)
+local function pickSafestEnvPosition(origin, preferredDir, stepDist, dangerDir)
     local rayParams = RaycastParams.new()
     rayParams.FilterDescendantsInstances = Character and {Character} or {}
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -228,41 +254,49 @@ local function pickSafestEnvPosition(origin, preferredDir, stepDist)
         end
     end
 
+    local scanDist = math.min(stepDist, Config.ScanRadius)
     local baseAngle = math.atan2(preferredDir.X, preferredDir.Z)
-    local bestPos, bestDir, bestScore = origin + preferredDir * stepDist, preferredDir, -math.huge
+    local bestPos, bestDir, bestScore = origin + preferredDir * scanDist, preferredDir, -math.huge
 
     for i = 0, 15 do
         local ang = baseAngle + (i / 16) * (math.pi * 2)
         local dir = Vector3.new(math.sin(ang), 0, math.cos(ang)).Unit
-        local hitLow = workspace:Raycast(origin + Vector3.new(0, 1.5, 0), dir * stepDist, rayParams)
-        local hitHigh = workspace:Raycast(origin + Vector3.new(0, 5.5, 0), dir * stepDist, rayParams)
+        local hitLow = workspace:Raycast(origin + Vector3.new(0, 1.5, 0), dir * scanDist, rayParams)
+        local hitHigh = workspace:Raycast(origin + Vector3.new(0, 5.5, 0), dir * scanDist, rayParams)
 
-        local actualDist = stepDist
+        local actualDist = scanDist
         if hitLow then actualDist = math.min(actualDist, math.max(4, (hitLow.Position - origin).Magnitude - 3)) end
         if hitHigh then actualDist = math.min(actualDist, math.max(4, (hitHigh.Position - origin).Magnitude - 3)) end
 
         local candPos = origin + dir * actualDist
         local groundHit = workspace:Raycast(candPos + Vector3.new(0, 6, 0), Vector3.new(0, -35, 0), rayParams)
-        local groundPenalty = groundHit and 0 or 60
+        local groundPenalty = groundHit and 0 or 65
         if groundHit then candPos = Vector3.new(candPos.X, math.max(origin.Y, groundHit.Position.Y + 3), candPos.Z) end
 
         local minEnemyDist, crowdPenalty = 120, 0
         for _, ePos in ipairs(enemies) do
             local d = (Vector3.new(candPos.X, 0, candPos.Z) - Vector3.new(ePos.X, 0, ePos.Z)).Magnitude
             if d < minEnemyDist then minEnemyDist = d end
-            if d < 28 then crowdPenalty += (28 - d) * 2.2 end
+            if d < Config.ScanRadius then crowdPenalty += (Config.ScanRadius - d) * 2.4 end
         end
 
-        local wallPenalty = (hitLow and 30 or 0) + (hitHigh and 12 or 0)
+        local skillLinePenalty = 0
+        if dangerDir and dangerDir.Magnitude > 0.05 then
+            local alignDanger = dir:Dot(dangerDir.Unit)
+            if alignDanger > 0.35 then skillLinePenalty = alignDanger * 45 end
+        end
+
+        local wallPenalty = (hitLow and 32 or 0) + (hitHigh and 14 or 0)
         local alignBonus = dir:Dot(preferredDir) * 14
-        local score = actualDist + (minEnemyDist * 0.9) + alignBonus - wallPenalty - crowdPenalty - groundPenalty
+        local score = actualDist + (minEnemyDist * 0.9) + alignBonus - wallPenalty - crowdPenalty - groundPenalty - skillLinePenalty
         if score > bestScore then bestScore = score; bestDir = dir; bestPos = candPos end
     end
     return bestPos, bestDir
 end
 
-local function scanAllIncomingSkills()
-    if not Config.AutoRetreat or not Root or not Root.Parent then return false, nil, false, nil end
+-- Chỉ né khi kẻ địch đứng sát mình + nhìn thẳng vào mình + dùng đánh thường/skill thật (bỏ qua 2 người solo nhau)
+local function scanAllIncomingSkills30m()
+    if not Root or not Root.Parent then return false, nil, false, nil, nil end
     local now = os.clock()
     for inst, exp in pairs(dodgedMemory) do
         if now > exp or not inst or not inst.Parent then dodgedMemory[inst] = nil end
@@ -270,46 +304,42 @@ local function scanAllIncomingSkills()
 
     local myPos = Root.Position
     local myVel = Root.AssemblyLinearVelocity
-    local myFuturePos = myPos + Vector3.new(myVel.X, 0, myVel.Z) * (Config.PredictTime * 0.7)
-    local bestDangerDir, highestThreat, isComboFollow, threatKey = nil, 0, false, nil
+    local myFuturePos = myPos + Vector3.new(myVel.X, 0, myVel.Z) * (Config.PredictTime * 0.6)
+    local bestDangerDir, highestThreat, isComboFollow, threatKey, incomingDir = nil, 0, false, nil, nil
     local inComboWindow = (now < comboWatchUntil)
-    local baseDot, missLimit = Config.AimDotThresh, Config.RayMissThresh
+    local strictDot = math.max(Config.AimDotThresh, 0.90)
+    local radius = Config.ScanRadius
 
     for _, other in ipairs(Players:GetPlayers()) do
         if other ~= p and other.Character then
             local oRoot = other.Character:FindFirstChild("HumanoidRootPart")
             local oHum = other.Character:FindFirstChildOfClass("Humanoid")
             if oRoot and oHum and oHum.Health > 0 then
-                local oPos, oVel = oRoot.Position, oRoot.AssemblyLinearVelocity
-                local speed, dist = oVel.Magnitude, (myPos - oPos).Magnitude
-                local oFuturePos = oPos + oVel * 0.32
-                local pathMiss = segmentClosestDist(oPos, oFuturePos, myFuturePos)
-                local futureDist = (myFuturePos - oFuturePos).Magnitude
-                local aimingNow, aimDot = isEnemyAimingAtMe(oRoot, myFuturePos, inComboWindow and (baseDot - 0.1) or baseDot)
-                local toFuture = myFuturePos - oPos
-                local velDot = (speed > 1 and toFuture.Magnitude > 0.1) and oVel.Unit:Dot(toFuture.Unit) or 0
+                local oPos = oRoot.Position
+                local dist = (myPos - oPos).Magnitude
+                local aimingStraight, aimDot = isEnemyAimingAtMe(oRoot, myPos, strictDot)
+                local attackingAnim = isEnemyActivelyAttacking(other.Character)
 
-                local isSkyOrDashSkill = aimingNow and (
-                    (oPos.Y > myPos.Y + 8 and dist < 95 and speed > 28 and (pathMiss <= missLimit + 2 or futureDist <= 16) and velDot > 0.55) or
-                    (dist < 82 and speed > 38 and (pathMiss <= missLimit or futureDist <= 14) and velDot > 0.62) or
-                    (dist < 65 and speed > 62 and velDot > 0.75)
-                )
-                local isFollowUpStrike = inComboWindow and (
-                    (oRoot == lastAttackerRoot and dist < 36 and aimingNow and speed > 20) or
-                    (dist < 26 and aimDot >= baseDot and speed > 22 and futureDist < dist)
-                )
+                local isCloseAimedAttack = (dist <= 12) and aimingStraight and attackingAnim
+                local isConfirmedCombo = inComboWindow and (oRoot == lastAttackerRoot) and (dist <= 16) and aimingStraight and attackingAnim
 
                 local memExp = dodgedMemory[oRoot]
-                if (isSkyOrDashSkill or isFollowUpStrike) and (not memExp or now > memExp) then
-                    local score = speed + (aimDot * 65) + (90 - math.min(dist, 90)) + (isFollowUpStrike and 55 or 0)
+                if (isCloseAimedAttack or isConfirmedCombo) and (not memExp or now > memExp) then
+                    local score = (aimDot * 100) + (16 - math.min(dist, 16)) + (isConfirmedCombo and 40 or 0)
                     if score > highestThreat then
-                        highestThreat = score; isComboFollow = isFollowUpStrike; lastAttackerRoot = oRoot; threatKey = oRoot
-                        local attackAxis = speed > 8 and Vector3.new(oVel.X, 0, oVel.Z) or Vector3.new(oRoot.CFrame.LookVector.X, 0, oRoot.CFrame.LookVector.Z)
-                        if attackAxis.Magnitude < 0.05 then attackAxis = Vector3.new(myPos.X - oPos.X, 0, myPos.Z - oPos.Z) end
-                        attackAxis = attackAxis.Unit
-                        local perp = Vector3.new(-attackAxis.Z, 0, attackAxis.X)
-                        if (myFuturePos - perp * 12 - oFuturePos).Magnitude > (myFuturePos + perp * 12 - oFuturePos).Magnitude then perp = -perp end
-                        bestDangerDir = (perp * 0.88 + attackAxis * 0.42).Unit
+                        highestThreat = score
+                        isComboFollow = isConfirmedCombo
+                        lastAttackerRoot = oRoot
+                        threatKey = oRoot
+
+                        local toMe = Vector3.new(myPos.X - oPos.X, 0, myPos.Z - oPos.Z)
+                        local axis = (toMe.Magnitude > 0.1) and toMe.Unit or Vector3.new(oRoot.CFrame.LookVector.X, 0, oRoot.CFrame.LookVector.Z).Unit
+                        incomingDir = axis
+                        local perp = Vector3.new(-axis.Z, 0, axis.X)
+                        if (myFuturePos - perp * 12 - oPos).Magnitude > (myFuturePos + perp * 12 - oPos).Magnitude then
+                            perp = -perp
+                        end
+                        bestDangerDir = (perp * 0.85 - axis * 0.45).Unit
                     end
                 end
             end
@@ -320,50 +350,41 @@ local function scanAllIncomingSkills()
     overlapParams.FilterType = Enum.RaycastFilterType.Exclude
     overlapParams.FilterDescendantsInstances = Character and {Character} or {}
 
-    for _, part in ipairs(workspace:GetPartBoundsInRadius(myPos, 56, overlapParams)) do
+    for _, part in ipairs(workspace:GetPartBoundsInRadius(myPos, radius, overlapParams)) do
         if part:IsA("BasePart") and (not dodgedMemory[part] or now > dodgedMemory[part]) then
             local pPos, vel = part.Position, part.AssemblyLinearVelocity
             local speed = vel.Magnitude
             local nameLow = string.lower(part.Name)
             local kwMatch = false
-            for _, kw in ipairs(skillKeywords) do if string.find(nameLow, kw, 1, true) then kwMatch = true; break end end
+            for _, kw in ipairs(skillKeywords) do
+                if string.find(nameLow, kw, 1, true) then kwMatch = true; break end
+            end
             local isMapStructure = part.Anchored and not kwMatch and (part.Size.X > 45 or part.Size.Z > 45)
-            if not isMapStructure then
-                local dist3D = (myPos - pPos).Magnitude
-                local flatDist = (Vector3.new(myPos.X, 0, myPos.Z) - Vector3.new(pPos.X, 0, pPos.Z)).Magnitude
-                local isFlyingSkill = (not part.Anchored and speed > 42) and (function()
-                    local pFuture = pPos + vel * 0.35
-                    local missDist = segmentClosestDist(pPos, pFuture, myFuturePos)
-                    local toMe = myFuturePos - pPos
-                    local dot = toMe.Magnitude > 0.2 and vel.Unit:Dot(toMe.Unit) or 0
-                    local hitThresh = inComboWindow and missLimit or (missLimit * 0.85)
-                    return dot > (baseDot - 0.06) and missDist <= hitThresh and (kwMatch or speed > 72)
-                end)()
-                local isGroundSkill = kwMatch and (
-                    (part.Anchored and flatDist <= 18 and math.abs(pPos.Y - myPos.Y) <= 14 and part.Size.Magnitude < 65) or
-                    (not part.Anchored and speed <= 42 and dist3D <= 18 and (vel.Y > 6 or flatDist <= 14))
-                )
-                if isFlyingSkill or isGroundSkill then
-                    local score = (isFlyingSkill and speed or 75) + (kwMatch and 65 or 0)
-                    if score > highestThreat then
-                        highestThreat = score; isComboFollow = inComboWindow; threatKey = part
-                        if isFlyingSkill then
-                            local velFlat = Vector3.new(vel.X, 0, vel.Z)
-                            local axis = velFlat.Magnitude > 0.1 and velFlat.Unit or Vector3.new(myPos.X - pPos.X, 0, myPos.Z - pPos.Z).Unit
+            if not isMapStructure and speed > 45 then
+                local toMe = myFuturePos - pPos
+                local distToMe = toMe.Magnitude
+                if distToMe > 0.2 and distToMe <= radius then
+                    local aimDot = vel.Unit:Dot(toMe.Unit)
+                    local missDist = segmentClosestDist(pPos, pPos + vel * 0.25, myFuturePos)
+                    if aimDot >= 0.92 and missDist <= 7.5 and (kwMatch or speed > 75) then
+                        local score = speed + (aimDot * 90)
+                        if score > highestThreat then
+                            highestThreat = score
+                            isComboFollow = inComboWindow
+                            threatKey = part
+                            local axis = Vector3.new(vel.X, 0, vel.Z)
+                            axis = axis.Magnitude > 0.1 and axis.Unit or toMe.Unit
+                            incomingDir = axis
                             local perp = Vector3.new(-axis.Z, 0, axis.X)
-                            local pFuture = pPos + vel * 0.35
-                            if (myFuturePos - perp * 12 - pFuture).Magnitude > (myFuturePos + perp * 12 - pFuture).Magnitude then perp = -perp end
-                            bestDangerDir = (perp * 0.9 + axis * 0.3).Unit
-                        else
-                            local away = Vector3.new(myPos.X - pPos.X, 0, myPos.Z - pPos.Z)
-                            bestDangerDir = away.Magnitude > 0.1 and away.Unit or -Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
+                            bestDangerDir = (perp * 0.9 + axis * 0.2).Unit
                         end
                     end
                 end
             end
         end
     end
-    return highestThreat > 0, bestDangerDir, isComboFollow, threatKey
+
+    return highestThreat > 0, bestDangerDir, isComboFollow, threatKey, incomingDir
 end
 
 local function getNearestThreat()
@@ -390,18 +411,18 @@ local function getNearestThreat()
     return nearest, nearestDist, awaySum
 end
 
-local function executeEvade(mode, customDir, isComboFollow, threatKey)
+local function executeEvade(mode, customDir, isComboFollow, threatKey, dangerDir)
     if not Root or not Root.Parent then return end
     if mode == "AFK" and not Config.AFKRetreat then return end
     if mode ~= "AFK" and not Config.AutoRetreat then return end
 
     local now = os.clock()
-    local globalCooldown = (mode == "DAMAGE") and 0.35 or 0.55
+    local globalCooldown = (mode == "DAMAGE") and 0.35 or 0.6
     if now - lastGlobalTeleTime < globalCooldown then return end
     lastGlobalTeleTime = now
 
-    if threatKey then dodgedMemory[threatKey] = now + 1.35 end
-    if mode == "SKILL" then comboWatchUntil = math.max(comboWatchUntil, now + 1.2) end
+    if threatKey then dodgedMemory[threatKey] = now + 1.4 end
+    if mode == "SKILL" then comboWatchUntil = math.max(comboWatchUntil, now + 1.1) end
 
     local threat, _, awayDir = getNearestThreat()
     local preferred = customDir or awayDir
@@ -414,7 +435,7 @@ local function executeEvade(mode, customDir, isComboFollow, threatKey)
 
     local stepDist = (mode == "SKILL") and (isComboFollow and 25 or 22) or ((mode == "DAMAGE") and 20 or Config.RetreatDistance)
     local oldPos = Root.Position
-    local endPos, bestDir = pickSafestEnvPosition(oldPos, preferred, stepDist)
+    local endPos, bestDir = pickSafestEnvPosition(oldPos, preferred, stepDist, dangerDir)
     local themeKey = (mode == "SKILL" and (isComboFollow and "COMBO" or "SKILL")) or (mode == "DAMAGE" and "DANGER") or (mode == "AFK" and "AFK_TELE") or "SAFE"
 
     Root.CFrame = CFrame.new(endPos, endPos + bestDir)
@@ -430,7 +451,6 @@ local function setupCharacter(char)
     RenderConn = RunService.RenderStepped:Connect(function()
         if Humanoid and Humanoid.Parent and Root and Root.Parent then
             isHoldingMove = isMovementInputActive()
-            if isHoldingMove then lastMoveTime = os.clock() end
         end
     end)
     if HealthConn then HealthConn:Disconnect() end
@@ -439,7 +459,7 @@ local function setupCharacter(char)
         local dmg = lastHealth - newHealth; lastHealth = newHealth
         if dmg > 0 then
             lastDamageTime = os.clock(); comboWatchUntil = os.clock() + 1.2; currentDodgeState = "DANGER"
-            if Config.AutoRetreat then task.spawn(function() executeEvade("DAMAGE", nil, false, nil) end) end
+            if Config.AutoRetreat then task.spawn(function() executeEvade("DAMAGE", nil, false, nil, nil) end) end
         end
     end)
     if HeartbeatConn then HeartbeatConn:Disconnect() end
@@ -452,40 +472,37 @@ local function setupCharacter(char)
         if now - lastCheck >= 0.06 then
             lastCheck = now
 
-            -- 1. Nút 1 [Tự Né]: quét skill trên trời/dưới đất, dự đoán, bồi đòn, quét môi trường
             if Config.AutoRetreat then
-                local hasSkillDanger, skillDir, isComboFollow, threatKey = scanAllIncomingSkills()
+                local hasSkillDanger, skillDir, isComboFollow, threatKey, incomingDir = scanAllIncomingSkills30m()
                 if hasSkillDanger then
                     currentDodgeState = isComboFollow and "COMBO" or "SKILL"
-                    executeEvade("SKILL", skillDir, isComboFollow, threatKey)
+                    executeEvade("SKILL", skillDir, isComboFollow, threatKey, incomingDir)
                     return
                 end
                 if now - lastDamageTime < 0.45 then
                     currentDodgeState = "DANGER"
-                    if isRagdolledNow then executeEvade("DAMAGE", nil, false, nil) end
+                    if isRagdolledNow then executeEvade("DAMAGE", nil, false, nil, nil) end
                     return
                 end
             end
 
-            -- 2. Đang giữ nút di chuyển (hoặc chưa đủ 5s): không tele vì địch lại gần
-            if isHoldingMove or (now - lastMoveTime) < Config.IdleRetreatDelay then
-                local threat, dist = getNearestThreat()
-                currentDodgeState = (threat and dist < Config.SafeDistance) and "FIGHT" or "SAFE"
-                return
-            end
-
-            -- 3. Nút 2 [AFK]: đứng yên >= 5s mà địch vào phạm vi -> tele ngay
             if Config.AFKRetreat then
+                local hasSkillDanger, skillDir, isComboFollow, threatKey, incomingDir = scanAllIncomingSkills30m()
+                if hasSkillDanger then
+                    currentDodgeState = "AFK_TELE"
+                    executeEvade("SKILL", skillDir, isComboFollow, threatKey, incomingDir)
+                    return
+                end
                 local threat, dist = getNearestThreat()
                 if threat and dist <= Config.SafeDistance then
                     currentDodgeState = "AFK_TELE"
-                    executeEvade("AFK", nil, false, threat)
-                else
-                    currentDodgeState = "SAFE"
+                    executeEvade("AFK", nil, false, threat, nil)
+                    return
                 end
-            else
-                currentDodgeState = "SAFE"
             end
+
+            local threat, dist = getNearestThreat()
+            currentDodgeState = (threat and dist < Config.SafeDistance) and "FIGHT" or "SAFE"
         end
     end)
 end
@@ -530,11 +547,11 @@ local function findT()
     return best
 end
 
--- ============ UI VIP v7.9 (VỊ TRÍ CŨ + 2 NÚT TỰ NÉ & AFK) ============
+-- ============ UI VIP v7.12 (DỊCH CHUYỂN NGAY DƯỚI BAY) ============
 local g = Instance.new("ScreenGui", pg)
 g.Name = "VipMenu"; g.ResetOnSpawn = false
 
-local BASE_W, BASE_H = 290, 232
+local BASE_W, BASE_H = 290, 224
 local f = Instance.new("Frame", g)
 f.Size = UDim2.new(0, BASE_W, 0, BASE_H); f.Position = UDim2.new(0, 8, 0, 10)
 f.BackgroundColor3 = Color3.fromRGB(12,12,22); f.BorderSizePixel = 0; f.Active = false; f.Draggable = false
@@ -623,14 +640,12 @@ local function slider(label, y, min, max, init, cb)
     tr.InputBegan:Connect(beginDrag); hd2.InputBegan:Connect(beginDrag)
 end
 
--- VỊ TRÍ CŨ:
--- Hàng 1: Khóa mục tiêu | Lưu Điểm | 🛡️ Tự Né
--- Hàng 2: Chạy Nhanh | Về Điểm | Phạm vi (mini) + 💤 AFK cạnh ngay dưới
-local bLock        = mk("Khóa mục tiêu",   6,   4, 90)
+-- Hàng 1: AFK | Lưu Điểm | 🛡️ Tự Né
+local bAFK         = mk("💤 AFK: TẮT",   6,   4, 90)
 local bSave        = mk("Lưu Điểm",      100,   4, 90)
 local bAutoRetreat = mk("🛡️ Tự Né: BẬT",194,   4, 90)
 
-local bFast        = mk("Chạy Nhanh",    6,  30, 90)
+-- Hàng 2: (trống/giữ cân) | Về Điểm | Phạm vi
 local bBack        = mk("Về Điểm",       100,  30, 90)
 
 local lblR = Instance.new("TextLabel", cont)
@@ -656,18 +671,18 @@ end)
 slider("Tốc độ bay",   56, 20, 300, 60, function(v) Config.FlySpeed = v end)
 slider("Tốc độ chạy",  84, 16, 200, 50, function(v) Config.RunSpeed = v end)
 
+-- Hàng 5: Bay | Xuyên Map | Không Ngã
 local bFly       = mk("Bay",          6, 114, 90)
 local bNoclip    = mk("Xuyên Map",  100, 114, 90)
 local bNoRagdoll = mk("Không Ngã",  194, 114, 90)
 
+-- Hàng 6: Dịch Chuyển (ngay dưới Bay) | ESP Kẻ Địch | Chạy Nhanh
 local bTp        = mk("Dịch Chuyển",  6, 140, 90)
 local bESP       = mk("ESP Kẻ Địch",100, 140, 90)
-local bAFK       = mk("💤 AFK: BẬT",194, 140, 90)
+local bFast      = mk("Chạy Nhanh", 194, 140, 90)
 
-slider("⚡ Tốc ngã", 166, 20, 150, Config.FallBoostSpeed, function(v)
-    Config.FallBoostSpeed = v; Config.FallBoost = true; Config.NoRagdoll = true
-end)
-local bSound = mk("🔊 SFX: BẬT", 194, 192, 90)
+-- Hàng 7: Khóa mục tiêu (dưới ESP Kẻ Địch)
+local bLock      = mk("Khóa mục tiêu",100, 166, 90)
 
 -- NÚT KÉO THU GỌN / PHÓNG TO + TỰ LƯU SCALE
 local resizeBtn = Instance.new("TextButton", f)
@@ -718,7 +733,6 @@ local function set(b, on, onT, offT) b.Text = on and onT or offT; b.BackgroundCo
 
 set(bAutoRetreat, Config.AutoRetreat, "🛡️ Tự Né: BẬT", "🛡️ Tự Né: TẮT")
 set(bAFK, Config.AFKRetreat, "💤 AFK: BẬT", "💤 AFK: TẮT")
-set(bSound, Config.SoundEnabled, "🔊 SFX: BẬT", "🔇 SFX: TẮT")
 
 bLock.MouseButton1Click:Connect(function()
     Config.Lock = not Config.Lock
@@ -760,10 +774,14 @@ end)
 
 bFast.MouseButton1Click:Connect(function() Config.Fast = not Config.Fast; set(bFast, Config.Fast, "Chạy Nhanh: BAT", "Chạy Nhanh") end)
 bNoclip.MouseButton1Click:Connect(function() Config.Noclip = not Config.Noclip; set(bNoclip, Config.Noclip, "Xuyên Map: BAT", "Xuyên Map: TAT") end)
-bNoRagdoll.MouseButton1Click:Connect(function() Config.NoRagdoll = not Config.NoRagdoll; set(bNoRagdoll, Config.NoRagdoll, "Không Ngã: BAT", "Không Ngã: TAT") end)
+bNoRagdoll.MouseButton1Click:Connect(function()
+    Config.NoRagdoll = not Config.NoRagdoll
+    Config.FallBoost = Config.NoRagdoll
+    Config.FallBoostSpeed = 50
+    set(bNoRagdoll, Config.NoRagdoll, "Không Ngã: BAT", "Không Ngã")
+end)
 bAutoRetreat.MouseButton1Click:Connect(function() Config.AutoRetreat = not Config.AutoRetreat; set(bAutoRetreat, Config.AutoRetreat, "🛡️ Tự Né: BẬT", "🛡️ Tự Né: TẮT") end)
 bAFK.MouseButton1Click:Connect(function() Config.AFKRetreat = not Config.AFKRetreat; set(bAFK, Config.AFKRetreat, "💤 AFK: BẬT", "💤 AFK: TẮT") end)
-bSound.MouseButton1Click:Connect(function() Config.SoundEnabled = not Config.SoundEnabled; set(bSound, Config.SoundEnabled, "🔊 SFX: BẬT", "🔇 SFX: TẮT") end)
 bESP.MouseButton1Click:Connect(function() Config.ESP = not Config.ESP; set(bESP, Config.ESP, "ESP: BAT", "ESP: TAT"); if not Config.ESP then clearESP() end end)
 
 bTp.MouseButton1Click:Connect(function()
@@ -847,13 +865,13 @@ track(RunService.Heartbeat:Connect(function()
         flyBV.Velocity = hm + Vector3.new(0, u - d, 0)
         if hm.Magnitude > 0 then flyBG.CFrame = CFrame.new(rp.Position, rp.Position + hm) end
     end
-    if Config.FallBoost and isRagdolledNow then
-        h.WalkSpeed = math.max(Config.FallBoostSpeed, Config.RunSpeed)
+    if Config.NoRagdoll and Config.FallBoost and isRagdolledNow then
+        h.WalkSpeed = math.max(50, Config.RunSpeed)
         local md = h.MoveDirection
-        if md.Magnitude > 0.1 then rp.AssemblyLinearVelocity = Vector3.new(md.X * Config.FallBoostSpeed, rp.AssemblyLinearVelocity.Y, md.Z * Config.FallBoostSpeed) end
+        if md.Magnitude > 0.1 then rp.AssemblyLinearVelocity = Vector3.new(md.X * 50, rp.AssemblyLinearVelocity.Y, md.Z * 50) end
     elseif Config.Fast then
         h.WalkSpeed = Config.RunSpeed
-    elseif h.WalkSpeed == Config.RunSpeed or h.WalkSpeed == Config.FallBoostSpeed then
+    elseif h.WalkSpeed == Config.RunSpeed or h.WalkSpeed == 50 then
         h.WalkSpeed = 16
     end
 end))
