@@ -1,4 +1,4 @@
--- VIP CYBER EDITION v7.2 (Smart Skill Dodge + 5s Idle Retreat + 360 Scan + No AI)
+-- VIP CYBER EDITION v7.6 (Dynamic Space Tear + Glitch Shards + SkillDodge/SFX Toggles + Aim Sensitivity + Persistent UIScale)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -21,17 +21,39 @@ _G.__COMBINED_CLEANUP = function()
 end
 if pg:FindFirstChild("VipMenu") then pg.VipMenu:Destroy() end
 
+local SCALE_FILE = "VipCyber_Scale.txt"
+local savedScaleVal = 1
+pcall(function()
+    if isfile and readfile and isfile(SCALE_FILE) then
+        local n = tonumber(readfile(SCALE_FILE))
+        if n then savedScaleVal = math.clamp(n, 0.55, 1.35) end
+    end
+end)
+
 local Config = {
     Lock = false, Fly = false, Fast = false, Noclip = false, ESP = false,
     NoRagdoll = false, FallBoost = true, FallBoostSpeed = 110,
     RunSpeed = 50, FlySpeed = 60, AutoRetreat = true,
-    PredictiveRange = 75, SafeDistance = 30, RetreatDistance = 42,
-    IdleRetreatDelay = 5.0, SkillDodge = true, SoundEnabled = true
+    PredictiveRange = 80, SafeDistance = 30, RetreatDistance = 42,
+    IdleRetreatDelay = 5.0, SkillDodge = true, PredictTime = 0.24,
+    AimSensitivity = 75, AimDotThresh = 0.84, RayMissThresh = 9.5,
+    SoundEnabled = true
 }
+
+local function applyAimSensitivity(pct)
+    Config.AimSensitivity = pct
+    -- pct: 50 (rộng/nhạy cao) -> 95 (gắt/chỉ khóa thẳng mặt)
+    local t = (pct - 50) / 45
+    Config.AimDotThresh = 0.74 + t * 0.16
+    Config.RayMissThresh = 12.0 - t * 5.0
+end
+applyAimSensitivity(Config.AimSensitivity)
 
 local Character, Humanoid, Root
 local HealthConn, HeartbeatConn, RenderConn
 local lastRetreatTime, lastSkillDodgeTime, lastDamageTime, lastMoveTime, lastTp = 0, 0, 0, 0, 0
+local comboWatchUntil = 0
+local lastAttackerRoot = nil
 local tgt, flyBV, flyBG, savedPos, diedConn = nil, nil, nil, nil, nil
 local upS, dnS = 0, 0
 local espGuis = {}
@@ -39,32 +61,157 @@ local currentDodgeState = "SAFE"
 local isRagdolledNow = false
 local isHoldingMove = false
 
--- ============ ÂM THANH & HIỆU ỨNG ============
+-- ============ BẢNG MÀU VẾT RÁCH THEO TRẠNG THÁI ============
+local TearThemes = {
+    SAFE     = {Primary = Color3.fromRGB(0, 245, 255), Secondary = Color3.fromRGB(80, 255, 170),  Light = Color3.fromRGB(0, 255, 220)},
+    SKILL    = {Primary = Color3.fromRGB(255, 40, 180), Secondary = Color3.fromRGB(0, 245, 255),  Light = Color3.fromRGB(255, 60, 200)},
+    COMBO    = {Primary = Color3.fromRGB(255, 110, 20), Secondary = Color3.fromRGB(255, 220, 40), Light = Color3.fromRGB(255, 130, 30)},
+    DANGER   = {Primary = Color3.fromRGB(255, 30, 60),  Secondary = Color3.fromRGB(190, 0, 255),  Light = Color3.fromRGB(255, 40, 70)},
+    AFK_TELE = {Primary = Color3.fromRGB(255, 210, 40), Secondary = Color3.fromRGB(0, 255, 200),  Light = Color3.fromRGB(255, 220, 60)},
+    FIGHT    = {Primary = Color3.fromRGB(0, 220, 255), Secondary = Color3.fromRGB(160, 70, 255), Light = Color3.fromRGB(0, 230, 255)}
+}
+
+-- ============ ÂM THANH & HIỆU ỨNG VẾT RÁCH + MẢNH VỠ GLITCH ============
 local function playSoundLocal(soundId, volume, pitch)
     if not Config.SoundEnabled then return end
-    pcall(function()
-        local s = Instance.new("Sound", SoundService)
-        s.SoundId = soundId; s.Volume = volume or 1; s.PlaybackSpeed = pitch or 1; s:Play()
-        Debris:AddItem(s, 6)
+    task.spawn(function()
+        pcall(function()
+            local s = Instance.new("Sound")
+            s.SoundId = soundId
+            s.Volume = volume or 1
+            s.PlaybackSpeed = pitch or 1
+            s.Parent = SoundService
+            s:Play()
+            Debris:AddItem(s, 4)
+        end)
     end)
 end
 
-local function createSpaceTear(position, lookVector)
-    playSoundLocal("rbxassetid://6042053626", 1, 1.15)
-    local cf = CFrame.new(position, position + lookVector) * CFrame.Angles(0, 0, math.rad(90))
-    local voidCore = Instance.new("Part", workspace)
-    voidCore.Shape = Enum.PartType.Cylinder; voidCore.Size = Vector3.new(0.6, 11, 11)
-    voidCore.Anchored = true; voidCore.CanCollide = false; voidCore.Material = Enum.Material.Neon
-    voidCore.Color = Color3.fromRGB(2, 0, 5); voidCore.CFrame = cf
-    task.delay(0.2, function()
-        TweenService:Create(voidCore, TweenInfo.new(0.25), {Size = Vector3.new(0,0,0), Transparency = 1}):Play()
-        Debris:AddItem(voidCore, 0.3)
+local function spawnTearBurst(position, lookVector, scaleMult, theme)
+    local mult = scaleMult or 1
+    local th = theme or TearThemes.SAFE
+    task.spawn(function()
+        pcall(function()
+            local dir = (lookVector and lookVector.Magnitude > 0.05) and lookVector.Unit or Vector3.new(0, 0, -1)
+            local center = position + Vector3.new(0, 1.2, 0)
+            local baseCF = CFrame.lookAt(center, center + dir)
+            local tearCF = baseCF * CFrame.Angles(0, 0, math.rad(90))
+
+            local folder = Instance.new("Folder")
+            folder.Name = "CyberSpaceTear"
+            folder.Parent = workspace
+            Debris:AddItem(folder, 1.2)
+
+            -- 1. Lõi vết rách đen sâu
+            local voidCore = Instance.new("Part")
+            voidCore.Shape = Enum.PartType.Cylinder
+            voidCore.Size = Vector3.new(0.45 * mult, 1.4 * mult, 12.5 * mult)
+            voidCore.Anchored = true
+            voidCore.CanCollide = false
+            voidCore.Material = Enum.Material.Neon
+            voidCore.Color = Color3.fromRGB(8, 2, 18)
+            voidCore.CFrame = tearCF
+            voidCore.Parent = folder
+
+            -- 2. Viền hào quang neon rách không gian đổi màu theo trạng thái
+            local auraRing = Instance.new("Part")
+            auraRing.Shape = Enum.PartType.Cylinder
+            auraRing.Size = Vector3.new(0.25 * mult, 3.2 * mult, 14.5 * mult)
+            auraRing.Anchored = true
+            auraRing.CanCollide = false
+            auraRing.Transparency = 0.3
+            auraRing.Material = Enum.Material.Neon
+            auraRing.Color = th.Primary
+            auraRing.CFrame = tearCF * CFrame.Angles(0.2, 0, 0)
+            auraRing.Parent = folder
+
+            -- 3. Ánh sáng chớp tắt quanh khe nứt
+            local light = Instance.new("PointLight")
+            light.Color = th.Light
+            light.Range = 18 * mult
+            light.Brightness = 5
+            light.Parent = voidCore
+
+            -- 4. Tia năng lượng bắn dọc khe nứt
+            local att0 = Instance.new("Attachment", voidCore)
+            att0.Position = Vector3.new(0, 0, -6.5 * mult)
+            local att1 = Instance.new("Attachment", voidCore)
+            att1.Position = Vector3.new(0, 0, 6.5 * mult)
+
+            local beam = Instance.new("Beam")
+            beam.Attachment0 = att0
+            beam.Attachment1 = att1
+            beam.FaceCamera = true
+            beam.Width0 = 2.4 * mult
+            beam.Width1 = 2.4 * mult
+            beam.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, th.Primary),
+                ColorSequenceKeypoint.new(0.5, th.Secondary),
+                ColorSequenceKeypoint.new(1, th.Primary)
+            })
+            beam.LightEmission = 1
+            beam.Parent = folder
+
+            -- 5. 6 mảnh vỡ không gian glitch xoay văng quanh khe nứt
+            for i = 1, 6 do
+                local shard = Instance.new("Part")
+                shard.Size = Vector3.new(0.22 * mult, (0.9 + (i % 3) * 0.45) * mult, 0.35 * mult)
+                shard.Anchored = true
+                shard.CanCollide = false
+                shard.Material = Enum.Material.Neon
+                shard.Color = (i % 2 == 0) and th.Primary or th.Secondary
+                local ang = (i / 6) * math.pi * 2
+                local localOffset = Vector3.new(math.cos(ang) * 1.4 * mult, math.sin(ang) * 2.2 * mult, ((i % 2 == 0) and 0.6 or -0.6) * mult)
+                local startCF = baseCF * CFrame.new(localOffset) * CFrame.Angles(ang, ang * 0.7, 0)
+                local endCF = baseCF * CFrame.new(localOffset * 2.8) * CFrame.Angles(ang + 2.4, ang * 1.5, 1.2)
+                shard.CFrame = startCF
+                shard.Parent = folder
+
+                TweenService:Create(shard, TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    CFrame = endCF,
+                    Size = Vector3.new(0.05, 0.05, 0.05),
+                    Transparency = 1
+                }):Play()
+            end
+
+            TweenService:Create(voidCore, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                Size = Vector3.new(0.5 * mult, 9.5 * mult, 1.4 * mult)
+            }):Play()
+            TweenService:Create(auraRing, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                Size = Vector3.new(0.2 * mult, 12.2 * mult, 2.2 * mult),
+                Transparency = 0.15
+            }):Play()
+
+            task.wait(0.14)
+            TweenService:Create(voidCore, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                Size = Vector3.new(0.05, 0.05, 0.05),
+                Transparency = 1
+            }):Play()
+            TweenService:Create(auraRing, TweenInfo.new(0.26, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                Size = Vector3.new(0.05, 16 * mult, 0.1),
+                Transparency = 1
+            }):Play()
+            TweenService:Create(light, TweenInfo.new(0.22), {Brightness = 0}):Play()
+            TweenService:Create(beam, TweenInfo.new(0.22), {Width0 = 0, Width1 = 0}):Play()
+        end)
     end)
 end
 
--- ============ CHỐNG NGÃ & QUÉT MÔI TRƯỜNG / CHIÊU BAY ============
+local function createSpaceTear(position, lookVector, endPosition, stateKey)
+    local theme = TearThemes[stateKey or currentDodgeState] or TearThemes.SAFE
+    local pitchBoost = (stateKey == "COMBO" or stateKey == "SKILL") and 1.28 or 1.15
+    playSoundLocal("rbxassetid://6042053626", 0.95, pitchBoost)
+    playSoundLocal("rbxassetid://9114221580", 0.65, pitchBoost + 0.15)
+
+    spawnTearBurst(position, lookVector, 1.0, theme)
+    if endPosition then
+        spawnTearBurst(endPosition, lookVector, 0.78, theme)
+    end
+end
+
+-- ============ CHỐNG NGÃ & DỰ ĐOÁN QUỸ ĐẠO / BỒI ĐÒN ============
 local stunKeywords = {"stun", "ragdoll", "knock", "down", "freeze", "grab", "bind", "slow", "disable", "hitstun", "nojump", "nowalk"}
-local skillKeywords = {"hitbox", "projectile", "bullet", "beam", "slash", "wave", "meteor", "orb", "blast", "shock", "missile", "spear", "arrow", "skill", "atk"}
+local skillKeywords = {"hitbox", "projectile", "bullet", "beam", "slash", "wave", "meteor", "orb", "blast", "shock", "missile", "spear", "arrow", "skill", "atk", "punch", "kick"}
 
 local function checkIsRagdolled(char, hum)
     if not char or not hum then return false end
@@ -100,7 +247,30 @@ local function isMovementInputActive()
     return false
 end
 
--- Quét 12 hướng quanh người để chọn hướng thoáng nhất (tránh tường phía sau)
+local function isEnemyAimingAtMe(oRoot, targetPos, maxAngleDot)
+    local toMe3D = targetPos - oRoot.Position
+    local dist3D = toMe3D.Magnitude
+    if dist3D < 0.2 then return true, 1 end
+    local dir3D = toMe3D.Unit
+    local lookDot3D = oRoot.CFrame.LookVector:Dot(dir3D)
+
+    local flatToMe = Vector3.new(toMe3D.X, 0, toMe3D.Z)
+    local flatLook = Vector3.new(oRoot.CFrame.LookVector.X, 0, oRoot.CFrame.LookVector.Z)
+    local lookDotFlat = (flatToMe.Magnitude > 0.1 and flatLook.Magnitude > 0.1) and flatLook.Unit:Dot(flatToMe.Unit) or -1
+
+    local bestDot = math.max(lookDot3D, lookDotFlat)
+    return bestDot >= (maxAngleDot or Config.AimDotThresh), bestDot
+end
+
+local function segmentClosestDist(segStart, segEnd, point)
+    local ab = segEnd - segStart
+    local lenSq = ab:Dot(ab)
+    if lenSq < 0.001 then return (point - segStart).Magnitude, 0 end
+    local t = math.clamp((point - segStart):Dot(ab) / lenSq, 0, 1)
+    local proj = segStart + ab * t
+    return (point - proj).Magnitude, t
+end
+
 local function pickBestEnvDirection(origin, preferredDir, stepDist)
     local rayParams = RaycastParams.new()
     rayParams.FilterDescendantsInstances = Character and {Character} or {}
@@ -132,82 +302,112 @@ local function pickBestEnvDirection(origin, preferredDir, stepDist)
     return bestDir
 end
 
--- Quét chiêu bay cao / bay nhanh / kẻ địch lao tới
-local function scanIncomingSkillOrDive()
-    if not Config.SkillDodge or not Root or not Root.Parent then return false, nil end
+local function scanIncomingSkillAndCombo()
+    if not Config.SkillDodge or not Root or not Root.Parent then return false, nil, false end
+    local now = os.clock()
     local myPos = Root.Position
+    local myVel = Root.AssemblyLinearVelocity
+    local myFuturePos = myPos + Vector3.new(myVel.X, 0, myVel.Z) * (Config.PredictTime * 0.7)
+
     local bestDangerDir = nil
     local highestThreat = 0
+    local isComboFollow = false
+    local inComboWindow = (now < comboWatchUntil)
+    local baseDot = Config.AimDotThresh
+    local missLimit = Config.RayMissThresh
 
-    -- 1. Quét kẻ địch dùng chiêu bay cao hoặc lao nhanh về phía mình
     for _, other in ipairs(Players:GetPlayers()) do
         if other ~= p and other.Character then
             local oRoot = other.Character:FindFirstChild("HumanoidRootPart")
             local oHum = other.Character:FindFirstChildOfClass("Humanoid")
             if oRoot and oHum and oHum.Health > 0 then
-                local delta = myPos - oRoot.Position
-                local dist = delta.Magnitude
-                local vel = oRoot.AssemblyLinearVelocity
-                local speed = vel.Magnitude
-                local heightDiff = oRoot.Position.Y - myPos.Y
+                local oPos = oRoot.Position
+                local oVel = oRoot.AssemblyLinearVelocity
+                local speed = oVel.Magnitude
+                local dist = (myPos - oPos).Magnitude
 
-                local toMe = dist > 0.1 and delta.Unit or Vector3.zero
-                local velDot = speed > 1 and vel.Unit:Dot(toMe) or 0
-                local lookFlat = Vector3.new(oRoot.CFrame.LookVector.X, 0, oRoot.CFrame.LookVector.Z)
-                local flatToMe = Vector3.new(delta.X, 0, delta.Z)
-                local aimDot = (flatToMe.Magnitude > 0.1 and lookFlat.Magnitude > 0.1) and lookFlat.Unit:Dot(flatToMe.Unit) or 0
+                local oFuturePos = oPos + oVel * 0.32
+                local pathMiss = segmentClosestDist(oPos, oFuturePos, myFuturePos)
+                local futureDist = (myFuturePos - oFuturePos).Magnitude
 
-                local isHighDive = (heightDiff > 8 and dist < 85 and (speed > 32 or velDot > 0.45))
-                local isFastDash = (dist < 75 and speed > 55 and velDot > 0.65)
-                local isAimBurst = (dist < 55 and aimDot > 0.85 and speed > 25)
+                local aimingNow, aimDot = isEnemyAimingAtMe(oRoot, myFuturePos, inComboWindow and (baseDot - 0.1) or baseDot)
+                local toFuture = (myFuturePos - oPos)
+                local velDot = (speed > 1 and toFuture.Magnitude > 0.1) and oVel.Unit:Dot(toFuture.Unit) or 0
 
-                if isHighDive or isFastDash or isAimBurst then
-                    local score = speed + (isHighDive and 60 or 0) + (85 - dist)
+                local isApproachSkill = aimingNow and (
+                    (dist < 82 and speed > 34 and (pathMiss <= missLimit or futureDist <= 14) and velDot > 0.58) or
+                    (dist < 65 and speed > 58 and velDot > 0.72)
+                )
+
+                local isFollowUpStrike = inComboWindow and (
+                    (oRoot == lastAttackerRoot and dist < 38 and (aimingNow or speed > 22)) or
+                    (dist < 28 and aimDot >= (baseDot - 0.06) and (speed > 18 or futureDist < dist))
+                )
+
+                if isApproachSkill or isFollowUpStrike then
+                    local score = speed + (aimDot * 65) + (90 - math.min(dist, 90)) + (isFollowUpStrike and 55 or 0)
                     if score > highestThreat then
                         highestThreat = score
-                        local perp = Vector3.new(-toMe.Z, 0, toMe.X)
-                        if perp:Dot(Root.CFrame.RightVector) < 0 then perp = -perp end
-                        bestDangerDir = (perp * 0.85 + Vector3.new(-toMe.X, 0, -toMe.Z) * 0.45).Unit
+                        isComboFollow = isFollowUpStrike
+                        lastAttackerRoot = oRoot
+
+                        local attackAxis = speed > 8 and Vector3.new(oVel.X, 0, oVel.Z) or Vector3.new(oRoot.CFrame.LookVector.X, 0, oRoot.CFrame.LookVector.Z)
+                        if attackAxis.Magnitude < 0.05 then attackAxis = Vector3.new(myPos.X - oPos.X, 0, myPos.Z - oPos.Z) end
+                        attackAxis = attackAxis.Unit
+
+                        local perp = Vector3.new(-attackAxis.Z, 0, attackAxis.X)
+                        local sideA = (myFuturePos + perp * 12 - oFuturePos).Magnitude
+                        local sideB = (myFuturePos - perp * 12 - oFuturePos).Magnitude
+                        if sideB > sideA then perp = -perp end
+
+                        bestDangerDir = (perp * 0.88 + attackAxis * 0.42).Unit
                     end
                 end
             end
         end
     end
 
-    -- 2. Quét vật thể / hitbox / đạn bay nhanh quanh người (kể cả trên cao)
     local overlapParams = OverlapParams.new()
     overlapParams.FilterType = Enum.RaycastFilterType.Exclude
     overlapParams.FilterDescendantsInstances = Character and {Character} or {}
-    local nearParts = workspace:GetPartBoundsInRadius(myPos, 55, overlapParams)
+    local nearParts = workspace:GetPartBoundsInRadius(myPos, 52, overlapParams)
     for _, part in ipairs(nearParts) do
         if part:IsA("BasePart") and not part.Anchored then
             local vel = part.AssemblyLinearVelocity
             local speed = vel.Magnitude
-            if speed > 42 then
-                local toMe = (myPos - part.Position)
-                if toMe.Magnitude > 0.1 then
-                    local dirToMe = toMe.Unit
-                    local dot = vel.Unit:Dot(dirToMe)
-                    local nameLow = string.lower(part.Name)
-                    local kwMatch = false
-                    for _, kw in ipairs(skillKeywords) do
-                        if string.find(nameLow, kw, 1, true) then kwMatch = true; break end
-                    end
-                    if dot > 0.65 or (kwMatch and dot > 0.35) then
-                        local score = speed + (kwMatch and 70 or 0)
-                        if score > highestThreat then
-                            highestThreat = score
-                            local perp = Vector3.new(-dirToMe.Z, 0, dirToMe.X)
-                            if perp:Dot(Root.CFrame.RightVector) < 0 then perp = -perp end
-                            bestDangerDir = perp
+            if speed > 45 then
+                local pPos = part.Position
+                local pFuture = pPos + vel * 0.35
+                local missDist = segmentClosestDist(pPos, pFuture, myFuturePos)
+                local toMe = myFuturePos - pPos
+                local dot = toMe.Magnitude > 0.2 and vel.Unit:Dot(toMe.Unit) or 0
+
+                local nameLow = string.lower(part.Name)
+                local kwMatch = false
+                for _, kw in ipairs(skillKeywords) do
+                    if string.find(nameLow, kw, 1, true) then kwMatch = true; break end
+                end
+
+                local hitThresh = inComboWindow and missLimit or (missLimit * 0.8)
+                if dot > (baseDot - 0.06) and missDist <= hitThresh and (kwMatch or speed > 70 or inComboWindow) then
+                    local score = speed + (kwMatch and 65 or 0) + (inComboWindow and 40 or 0)
+                    if score > highestThreat then
+                        highestThreat = score
+                        isComboFollow = inComboWindow
+                        local velFlat = Vector3.new(vel.X, 0, vel.Z)
+                        local axis = velFlat.Magnitude > 0.1 and velFlat.Unit or Vector3.new(toMe.X, 0, toMe.Z).Unit
+                        local perp = Vector3.new(-axis.Z, 0, axis.X)
+                        if (myFuturePos - perp * 12 - pFuture).Magnitude > (myFuturePos + perp * 12 - pFuture).Magnitude then
+                            perp = -perp
                         end
+                        bestDangerDir = (perp * 0.9 + axis * 0.3).Unit
                     end
                 end
             end
         end
     end
 
-    return highestThreat > 0, bestDangerDir
+    return highestThreat > 0, bestDangerDir, isComboFollow
 end
 
 local function getNearestThreat()
@@ -237,12 +437,17 @@ local function getNearestThreat()
     return nearest, nearestDist, awaySum
 end
 
-local function executeEvade(mode, customDir)
+local function executeEvade(mode, customDir, isComboFollow)
     if not Config.AutoRetreat or not Root or not Root.Parent then return end
     local now = os.clock()
-    local cd = (mode == "SKILL") and 0.14 or ((mode == "DAMAGE") and 0.08 or 0.32)
+    local cd = (mode == "SKILL") and (isComboFollow and 0.12 or 0.16) or ((mode == "DAMAGE") and 0.08 or 0.25)
     if now - (mode == "SKILL" and lastSkillDodgeTime or lastRetreatTime) < cd then return end
-    if mode == "SKILL" then lastSkillDodgeTime = now else lastRetreatTime = now end
+    if mode == "SKILL" then
+        lastSkillDodgeTime = now
+        comboWatchUntil = math.max(comboWatchUntil, now + 1.2)
+    else
+        lastRetreatTime = now
+    end
 
     local threat, _, awayDir = getNearestThreat()
     local preferred = customDir or awayDir
@@ -250,25 +455,21 @@ local function executeEvade(mode, customDir)
         preferred = -Vector3.new(Root.CFrame.LookVector.X, 0, Root.CFrame.LookVector.Z)
     end
 
-    -- Khi lùi bình thường (không giữ nút sau 5s), bẻ sang 1 phía chéo/ngang
-    if mode == "IDLE" and threat then
+    if mode == "AFK" and threat then
         local side = Vector3.new(-preferred.Z, 0, preferred.X)
         if side:Dot(Root.CFrame.RightVector) < 0 then side = -side end
-        preferred = (preferred * 0.65 + side * 0.75).Unit
+        preferred = (preferred * 0.72 + side * 0.68).Unit
     end
 
-    local stepDist = (mode == "SKILL") and 22 or ((mode == "DAMAGE") and 18 or Config.RetreatDistance)
+    local stepDist = (mode == "SKILL") and (isComboFollow and 25 or 22) or ((mode == "DAMAGE") and 18 or Config.RetreatDistance)
     local bestDir = pickBestEnvDirection(Root.Position, preferred, stepDist)
     local oldPos = Root.Position
     local endPos = oldPos + bestDir * stepDist
 
-    createSpaceTear(oldPos, bestDir)
-    if mode == "DAMAGE" or mode == "SKILL" then
-        Root.CFrame = CFrame.new(endPos, endPos + bestDir)
-        Root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-    else
-        TweenService:Create(Root, TweenInfo.new(0.09, Enum.EasingStyle.Quad), {CFrame = CFrame.new(endPos, endPos + bestDir)}):Play()
-    end
+    local themeKey = (mode == "SKILL" and (isComboFollow and "COMBO" or "SKILL")) or (mode == "DAMAGE" and "DANGER") or (mode == "AFK" and "AFK_TELE") or "SAFE"
+    Root.CFrame = CFrame.new(endPos, endPos + bestDir)
+    Root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    createSpaceTear(oldPos, bestDir, endPos, themeKey)
 end
 
 local function setupCharacter(char)
@@ -277,7 +478,7 @@ local function setupCharacter(char)
     RenderConn = RunService.RenderStepped:Connect(function()
         if Humanoid and Humanoid.Parent and Root and Root.Parent then
             isHoldingMove = isMovementInputActive()
-            if isHoldingMove or Vector3.new(Root.AssemblyLinearVelocity.X, 0, Root.AssemblyLinearVelocity.Z).Magnitude > 3 then
+            if isHoldingMove then
                 lastMoveTime = os.clock()
             end
         end
@@ -290,9 +491,10 @@ local function setupCharacter(char)
         lastHealth = newHealth
         if dmg > 0 then
             lastDamageTime = os.clock()
+            comboWatchUntil = os.clock() + 1.2
             currentDodgeState = "DANGER"
             if Config.AutoRetreat then
-                task.spawn(function() executeEvade("DAMAGE", nil) end)
+                task.spawn(function() executeEvade("DAMAGE", nil, false) end)
             end
         end
     end)
@@ -306,35 +508,32 @@ local function setupCharacter(char)
         if not Config.AutoRetreat then currentDodgeState = "SAFE"; return end
         local now = os.clock()
 
-        -- Ưu tiên 1: Quét chiêu bay cao / bay nhanh (áp dụng cả khi giữ lẫn khi thả nút di chuyển)
         if now - lastCheck >= 0.06 then
             lastCheck = now
-            local hasSkillDanger, skillDir = scanIncomingSkillOrDive()
+
+            local hasSkillDanger, skillDir, isComboFollow = scanIncomingSkillAndCombo()
             if hasSkillDanger then
-                currentDodgeState = "SKILL"
-                executeEvade("SKILL", skillDir)
+                currentDodgeState = isComboFollow and "COMBO" or "SKILL"
+                executeEvade("SKILL", skillDir, isComboFollow)
                 return
             end
 
-            -- Ưu tiên 2: Đang bị gây sát thương gần đây -> tiếp tục lùi + quét môi trường
             if now - lastDamageTime < 0.45 then
                 currentDodgeState = "DANGER"
-                if isRagdolledNow then executeEvade("DAMAGE", nil) end
+                if isRagdolledNow then executeEvade("DAMAGE", nil, false) end
                 return
             end
 
-            -- Ưu tiên 3: Đang giữ nút di chuyển -> KHÔNG tự lùi khi địch lại gần
             if isHoldingMove or (now - lastMoveTime) < Config.IdleRetreatDelay then
                 local threat, dist = getNearestThreat()
                 currentDodgeState = (threat and dist < Config.SafeDistance) and "FIGHT" or "SAFE"
                 return
             end
 
-            -- Ưu tiên 4: Thả nút di chuyển >= 5s -> địch vào bán kính an toàn là tự lùi sang 1 phía
             local threat, dist = getNearestThreat()
             if threat and dist <= Config.SafeDistance then
-                currentDodgeState = "WARNING"
-                executeEvade("IDLE", nil)
+                currentDodgeState = "AFK_TELE"
+                executeEvade("AFK", nil, false)
             else
                 currentDodgeState = "SAFE"
             end
@@ -385,18 +584,18 @@ local function findT()
     return best
 end
 
--- ============ UI VIP (KHÓA KÉO KHUNG + CAPTURE SLIDER) ============
+-- ============ UI VIP v7.6 (KHÓA KÉO KHUNG + CAPTURE SLIDER + LƯU SCALE) ============
 local g = Instance.new("ScreenGui", pg)
 g.Name = "VipMenu"; g.ResetOnSpawn = false
 
-local BASE_W, BASE_H = 290, 224
+local BASE_W, BASE_H = 290, 278
 local f = Instance.new("Frame", g)
 f.Size = UDim2.new(0, BASE_W, 0, BASE_H); f.Position = UDim2.new(0, 8, 0, 10)
 f.BackgroundColor3 = Color3.fromRGB(12,12,22); f.BorderSizePixel = 0; f.Active = false; f.Draggable = false
 Instance.new("UICorner", f).CornerRadius = UDim.new(0,12)
 
 local uiScale = Instance.new("UIScale", f)
-uiScale.Scale = 1
+uiScale.Scale = savedScaleVal
 
 local borderFrame = Instance.new("Frame", f)
 borderFrame.Size = UDim2.new(1, 8, 1, 8); borderFrame.Position = UDim2.new(0, -4, 0, -4)
@@ -450,10 +649,11 @@ track(UIS.InputEnded:Connect(function(inp)
     end
 end))
 
-local function slider(label, y, min, max, init, cb)
+local function slider(label, y, min, max, init, suffix, cb)
+    local suf = suffix or ""
     local lbl = Instance.new("TextLabel", cont)
     lbl.Size = UDim2.new(1, -12, 0, 13); lbl.Position = UDim2.new(0, 6, 0, y); lbl.BackgroundTransparency = 1
-    lbl.Text = label .. ": " .. init; lbl.TextColor3 = Color3.fromRGB(0,255,255); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 9; lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Text = label .. ": " .. init .. suf; lbl.TextColor3 = Color3.fromRGB(0,255,255); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 9; lbl.TextXAlignment = Enum.TextXAlignment.Left
 
     local tr = Instance.new("TextButton", cont)
     tr.Size = UDim2.new(1, -12, 0, 10); tr.Position = UDim2.new(0, 6, 0, y + 13); tr.BackgroundColor3 = Color3.fromRGB(30,30,45); tr.Text = ""
@@ -469,7 +669,7 @@ local function slider(label, y, min, max, init, cb)
         local r = math.clamp((x - tr.AbsolutePosition.X) / math.max(1, tr.AbsoluteSize.X), 0, 1)
         local v = math.floor(min + r * (max - min))
         fill.Size = UDim2.new(r, 0, 1, 0); hd2.Position = UDim2.new(r, -7, 0.5, -7)
-        lbl.Text = label .. ": " .. v; cb(v)
+        lbl.Text = label .. ": " .. v .. suf; cb(v)
     end
     local function beginDrag(inp)
         if activeSliderFn then return end
@@ -483,11 +683,11 @@ local function slider(label, y, min, max, init, cb)
     hd2.InputBegan:Connect(beginDrag)
 end
 
-local bLock        = mk("Lock On",      6,   4, 90)
-local bSave        = mk("Lưu Điểm",   100,   4, 90)
-local bAutoRetreat = mk("🛡️ Né: BẬT", 194,   4, 90)
-local bFast        = mk("Chạy Nhanh",   6,  30, 90)
-local bBack        = mk("Về Điểm",    100,  30, 90)
+local bLock        = mk("Lock On",        6,   4, 90)
+local bSave        = mk("Lưu Điểm",     100,   4, 90)
+local bAutoRetreat = mk("🛡️ Né: BẬT",   194,   4, 90)
+local bFast        = mk("Chạy Nhanh",     6,  30, 90)
+local bBack        = mk("Về Điểm",      100,  30, 90)
 
 local lblR = Instance.new("TextLabel", cont)
 lblR.Size = UDim2.new(0, 90, 0, 12); lblR.Position = UDim2.new(0, 194, 0, 30); lblR.BackgroundTransparency = 1
@@ -510,22 +710,28 @@ trR.InputBegan:Connect(function(inp)
     end
 end)
 
-slider("Tốc độ bay", 56, 20, 300, 60, function(v) Config.FlySpeed = v end)
-slider("Tốc độ chạy", 84, 16, 200, 50, function(v) Config.RunSpeed = v end)
+slider("Tốc độ bay", 56, 20, 300, 60, "", function(v) Config.FlySpeed = v end)
+slider("Tốc độ chạy", 84, 16, 200, 50, "", function(v) Config.RunSpeed = v end)
 
-local bFly       = mk("Bay",          6, 114, 90)
-local bNoclip    = mk("Xuyên Map",  100, 114, 90)
-local bNoRagdoll = mk("Không Ngã",  194, 114, 90)
-local bTp        = mk("Dịch Chuyển",  6, 140, 90)
-local bESP       = mk("ESP Kẻ Địch",100, 140, 90)
+local bFly        = mk("Bay",            6, 114, 90)
+local bNoclip     = mk("Xuyên Map",    100, 114, 90)
+local bNoRagdoll  = mk("Không Ngã",    194, 114, 90)
+local bTp         = mk("Dịch Chuyển",    6, 140, 90)
+local bESP        = mk("ESP Kẻ Địch",  100, 140, 90)
+local bSkillDodge = mk("🎯 Né Skill: BẬT", 194, 140, 90)
+local bSound      = mk("🔊 SFX: BẬT",  194, 166, 90)
 
-slider("⚡ Tốc ngã", 164, 20, 150, Config.FallBoostSpeed, function(v)
+slider("⚡ Tốc ngã", 166, 20, 150, Config.FallBoostSpeed, "", function(v)
     Config.FallBoostSpeed = v
     Config.FallBoost = true
     Config.NoRagdoll = true
 end)
 
--- NÚT KÉO THU GỌN / PHÓNG TO
+slider("🎯 Độ nhạy góc né", 196, 50, 95, Config.AimSensitivity, "%", function(v)
+    applyAimSensitivity(v)
+end)
+
+-- NÚT KÉO THU GỌN / PHÓNG TO + TỰ LƯU SCALE
 local resizeBtn = Instance.new("TextButton", f)
 resizeBtn.Size = UDim2.new(0, 26, 0, 26); resizeBtn.Position = UDim2.new(1, -22, 1, -22)
 resizeBtn.BackgroundColor3 = Color3.fromRGB(45, 35, 70); resizeBtn.Text = "◢"
@@ -548,8 +754,11 @@ track(UIS.InputChanged:Connect(function(inp)
     end
 end))
 track(UIS.InputEnded:Connect(function(inp)
-    if inp == resizeInput or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+    if resizing and (inp == resizeInput or inp.UserInputType == Enum.UserInputType.MouseButton1) then
         resizing = false; resizeInput = nil
+        pcall(function()
+            if writefile then writefile(SCALE_FILE, string.format("%.3f", uiScale.Scale)) end
+        end)
     end
 end))
 
@@ -571,6 +780,10 @@ upBtn.MouseButton1Down:Connect(function() upS = 1 end); upBtn.MouseButton1Up:Con
 dnBtn.MouseButton1Down:Connect(function() dnS = 1 end); dnBtn.MouseButton1Up:Connect(function() dnS = 0 end)
 
 local function set(b, on, onT, offT) b.Text = on and onT or offT; b.BackgroundColor3 = on and Color3.fromRGB(0,150,60) or Color3.fromRGB(35,35,55) end
+
+set(bAutoRetreat, Config.AutoRetreat, "🛡️ Né: BẬT", "🛡️ Né: TẮT")
+set(bSkillDodge, Config.SkillDodge, "🎯 Né Skill: BẬT", "🎯 Né Skill: TẮT")
+set(bSound, Config.SoundEnabled, "🔊 SFX: BẬT", "🔇 SFX: TẮT")
 
 bLock.MouseButton1Click:Connect(function()
     Config.Lock = not Config.Lock
@@ -614,13 +827,20 @@ bFast.MouseButton1Click:Connect(function() Config.Fast = not Config.Fast; set(bF
 bNoclip.MouseButton1Click:Connect(function() Config.Noclip = not Config.Noclip; set(bNoclip, Config.Noclip, "Xuyên Map: BAT", "Xuyên Map: TAT") end)
 bNoRagdoll.MouseButton1Click:Connect(function() Config.NoRagdoll = not Config.NoRagdoll; set(bNoRagdoll, Config.NoRagdoll, "Không Ngã: BAT", "Không Ngã: TAT") end)
 bAutoRetreat.MouseButton1Click:Connect(function() Config.AutoRetreat = not Config.AutoRetreat; set(bAutoRetreat, Config.AutoRetreat, "🛡️ Né: BẬT", "🛡️ Né: TẮT") end)
+bSkillDodge.MouseButton1Click:Connect(function() Config.SkillDodge = not Config.SkillDodge; set(bSkillDodge, Config.SkillDodge, "🎯 Né Skill: BẬT", "🎯 Né Skill: TẮT") end)
+bSound.MouseButton1Click:Connect(function() Config.SoundEnabled = not Config.SoundEnabled; set(bSound, Config.SoundEnabled, "🔊 SFX: BẬT", "🔇 SFX: TẮT") end)
 bESP.MouseButton1Click:Connect(function() Config.ESP = not Config.ESP; set(bESP, Config.ESP, "ESP: BAT", "ESP: TAT"); if not Config.ESP then clearESP() end end)
 
 bTp.MouseButton1Click:Connect(function()
     if os.clock() - lastTp < 0.1 then return end; lastTp = os.clock()
     local rp = p.Character and p.Character:FindFirstChild("HumanoidRootPart"); if not rp then return end
     local res = workspace:Raycast(cam:ViewportPointToRay(cam.ViewportSize.X/2, cam.ViewportSize.Y/2).Origin, cam:ViewportPointToRay(cam.ViewportSize.X/2, cam.ViewportSize.Y/2).Direction * 1000, RaycastParams.new())
-    if res then rp.CFrame = CFrame.new(res.Position + Vector3.new(0, 3, 0)) end
+    if res then
+        local oldPos = rp.Position
+        local endPos = res.Position + Vector3.new(0, 3, 0)
+        rp.CFrame = CFrame.new(endPos)
+        createSpaceTear(oldPos, (endPos - oldPos), endPos, currentDodgeState)
+    end
 end)
 bSave.MouseButton1Click:Connect(function()
     local rp = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
@@ -628,14 +848,20 @@ bSave.MouseButton1Click:Connect(function()
 end)
 bBack.MouseButton1Click:Connect(function()
     local rp = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
-    if savedPos and rp then rp.CFrame = CFrame.new(savedPos + Vector3.new(0, 3, 0)) end
+    if savedPos and rp then
+        local oldPos = rp.Position
+        local endPos = savedPos + Vector3.new(0, 3, 0)
+        rp.CFrame = CFrame.new(endPos)
+        createSpaceTear(oldPos, (endPos - oldPos), endPos, currentDodgeState)
+    end
 end)
 
 track(RunService.RenderStepped:Connect(function()
     if currentDodgeState == "SAFE" then title.Text = "⚡ DODGE: SAFE"; title.TextColor3 = Color3.fromRGB(0, 255, 100)
-    elseif currentDodgeState == "WARNING" then title.Text = "⚡ DODGE: 5S RETREAT"; title.TextColor3 = Color3.fromRGB(255, 200, 0)
+    elseif currentDodgeState == "AFK_TELE" then title.Text = "⚡ DODGE: AFK TELE!"; title.TextColor3 = Color3.fromRGB(255, 200, 0)
     elseif currentDodgeState == "DANGER" then title.Text = "⚡ DODGE: DMG EVADE"; title.TextColor3 = Color3.fromRGB(255, 50, 50)
     elseif currentDodgeState == "SKILL" then title.Text = "⚡ DODGE: SKILL!"; title.TextColor3 = Color3.fromRGB(255, 80, 220)
+    elseif currentDodgeState == "COMBO" then title.Text = "⚡ DODGE: 2ND HIT!"; title.TextColor3 = Color3.fromRGB(255, 120, 40)
     elseif currentDodgeState == "FIGHT" then title.Text = "⚡ DODGE: FIGHT"; title.TextColor3 = Color3.fromRGB(0, 255, 255) end
 
     local ch = p.Character; if not ch then return end
