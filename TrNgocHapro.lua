@@ -26,8 +26,8 @@ pcall(_G.__COMBINED_CLEANUP)
 
 local KEY_FILE = "VipCyber_KeyState.json"
 local KeysConfig = {
-    ["TRUONGNGOCHA2011"] = 999999999 * 86400,
-    ["TTKTNHTTHV"]       = 7 * 86400,
+    ["TUONGNGOCHA2011"] = 9999999999 * 86400,
+    ["TTLTNHTTHV"]      = 7 * 86400,
 }
 
 local function loadKeyRecord()
@@ -57,7 +57,7 @@ end
 
 local function fmtDaysLeft(sec)
     local days = math.max(0, math.ceil(sec / 86400))
-    if days >= 999999999 then return "999999999 ngày" end
+    if days >= 999999999 then return "9999999999 ngày" end
     return tostring(days) .. " ngày"
 end
 
@@ -158,7 +158,7 @@ local function makeDraggable(dragHandle, targetFrame)
         end
     end))
     track(UIS.InputChanged:Connect(function(input)
-        if dragging and input == dragInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        if dragging and input == dragInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
             local delta = input.Position - dragStart
             targetFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
         end
@@ -406,25 +406,37 @@ local function startMainScript()
         return threats
     end
 
+    -- Chỉ kích hoạt khi kẻ địch thực sự dùng chiêu (không tự tele chỉ vì đứng gần)
     local function scanAllIncomingSkills30m()
         if not Root or not Root.Parent or isInVehicle(Humanoid, Character) then return false, nil, false, nil, nil end
         local now = os.clock()
         local myPos = Root.Position
-        local scanRange = Config.AFKRetreat and 60 or 16
+        local scanRange = math.max(Config.SafeDistance, Config.AFKRetreat and 60 or 30)
         local strictDot = math.max(Config.AimDotThresh, 0.85)
         local threats = collectNearbyThreats(scanRange)
 
         for _, th in ipairs(threats) do
             local oRoot = th.root
-            local aiming = isEnemyAimingAtMe(oRoot, myPos, strictDot)
-            local velTowardMe = (th.vel.Magnitude > 14) and (th.vel.Unit:Dot((myPos - oRoot.Position).Unit) > 0.72)
-            local verticalThreat = math.abs((myPos - oRoot.Position).Y) > 10 and th.dist <= 45 and th.attacking
-            if (th.dist <= (Config.AFKRetreat and 60 or 14) and (aiming or velTowardMe or verticalThreat) and (th.attacking or velTowardMe)) then
-                local memExp = dodgedMemory[oRoot]
-                if not memExp or now > memExp then
-                    local away = myPos - oRoot.Position
-                    if away.Magnitude < 0.1 then away = -Root.CFrame.LookVector end
-                    return true, away.Unit, now < comboWatchUntil, oRoot, threats
+            if th.attacking then
+                local aiming = isEnemyAimingAtMe(oRoot, myPos, strictDot)
+                local toMe = myPos - oRoot.Position
+                local distFlat = Vector3.new(toMe.X, 0, toMe.Z).Magnitude
+                local skillProjPos = oRoot.Position + oRoot.CFrame.LookVector * math.clamp(distFlat, 4, scanRange)
+                local skillHitsMe = (skillProjPos - myPos).Magnitude <= 14
+                local verticalThreat = math.abs(toMe.Y) > 10 and th.dist <= 45
+                if th.dist <= scanRange and (aiming or skillHitsMe or verticalThreat) then
+                    local memExp = dodgedMemory[oRoot]
+                    if not memExp or now > memExp then
+                        -- Tính hướng dự đoán chiêu để né vuông góc / tránh quỹ đạo chiêu
+                        local skillDir = oRoot.CFrame.LookVector
+                        local away = myPos - oRoot.Position
+                        if away.Magnitude < 0.1 then away = -Root.CFrame.LookVector end
+                        local perp = Vector3.new(-skillDir.Z, 0, skillDir.X)
+                        if perp:Dot(away) < 0 then perp = -perp end
+                        local evadeDir = (away.Unit * 0.65 + perp.Unit * 0.35)
+                        if evadeDir.Magnitude < 0.05 then evadeDir = away else evadeDir = evadeDir.Unit end
+                        return true, evadeDir, now < comboWatchUntil, oRoot, threats
+                    end
                 end
             end
         end
@@ -455,6 +467,7 @@ local function startMainScript()
         for _, th in ipairs(threats) do
             if th.dist < nearest.dist then nearest = th end
         end
+        if not nearest.attacking then return end
         local away = Root.Position - nearest.pos
         if away.Magnitude < 0.1 then away = -Root.CFrame.LookVector end
         currentDodgeState = "AFK_TELE"
@@ -542,6 +555,7 @@ local function startMainScript()
     f.Position = UDim2.new(0, 14, 0, 48)
     f.BackgroundColor3 = Color3.fromRGB(10, 12, 24)
     f.BorderSizePixel = 0
+    f.ClipsDescendants = true
     Instance.new("UICorner", f).CornerRadius = UDim.new(0, 14)
     local uiScale = Instance.new("UIScale", f)
     uiScale.Scale = savedScaleVal
@@ -833,7 +847,7 @@ local function startMainScript()
     -- ==================== TAB 1: CHIẾN ĐẤU ====================
     local cAutoRetreat = {mkCyberBtn(tabCombat, "🛡️ Tự Né: BẬT", "Né skill tự động", 0, 2, 158, 36)}
     local cAFK         = {mkCyberBtn(tabCombat, "💤 AFK 60m: TẮT", "Quét 60m né tuyệt đối", 166, 2, 158, 36)}
-    local cLock        = {mkCyberBtn(tabCombat, "🎯 Khóa Mục Tiêu", "Cam bám kẻ địch gần tâm", 0, 44, 158, 36)}
+    local cNoRagdoll   = {mkCyberBtn(tabCombat, "🦾 Không Ngã", "Chống choáng / té ngã", 0, 44, 158, 36)}
     local cESP         = {mkCyberBtn(tabCombat, "👁️ ESP Kẻ Địch", "Hiện tên & thanh máu", 166, 44, 158, 36)}
 
     mkCyberSlider(tabCombat, "📡 Phạm vi cảm biến né", 88, 15, 60, 30, function(v)
@@ -855,10 +869,9 @@ local function startMainScript()
     Instance.new("UICorner", combatInfo).CornerRadius = UDim.new(0, 8)
 
     -- ==================== TAB 2: DI CHUYỂN ====================
-    local cFly       = {mkCyberBtn(tabMove, "🕊️ Bay: TẮT", "Bay tự do không giơ tay", 0, 2, 158, 35)}
-    local cFast      = {mkCyberBtn(tabMove, "⚡ Chạy Nhanh", "Tăng tốc độ di chuyển", 166, 2, 158, 35)}
-    local cNoclip    = {mkCyberBtn(tabMove, "👻 Xuyên Map", "Đi xuyên tường & vật cản", 0, 42, 158, 35)}
-    local cNoRagdoll = {mkCyberBtn(tabMove, "🦾 Không Ngã", "Chống choáng / té ngã", 166, 42, 158, 35)}
+    local cFly    = {mkCyberBtn(tabMove, "🕊️ Bay: TẮT", "Bay tự do không giơ tay", 0, 2, 158, 35)}
+    local cFast   = {mkCyberBtn(tabMove, "⚡ Chạy Nhanh", "Tăng tốc độ di chuyển", 166, 2, 158, 35)}
+    local cNoclip = {mkCyberBtn(tabMove, "👻 Xuyên Map", "Đi xuyên tường & vật cản", 166, 42, 158, 35)}
 
     mkCyberSlider(tabMove, "🚀 Tốc độ bay", 84, 20, 300, 60, function(v) Config.FlySpeed = v end)
     mkCyberSlider(tabMove, "👟 Tốc độ chạy", 124, 16, 200, 50, function(v) Config.RunSpeed = v end)
@@ -866,18 +879,19 @@ local function startMainScript()
     -- ==================== TAB 3: TIỆN ÍCH ====================
     local cTp    = {mkCyberBtn(tabUtil, "🌀 Dịch Chuyển", "Tele tới tâm ngắm", 0, 2, 158, 38)}
     local cSound = {mkCyberBtn(tabUtil, "🔊 Âm Thanh: BẬT", "Hiệu ứng không gian", 166, 2, 158, 38)}
-    local cSave  = {mkCyberBtn(tabUtil, "📍 Lưu Điểm", "Ghi nhớ tọa độ hiện tại", 0, 46, 158, 38)}
-    local cBack  = {mkCyberBtn(tabUtil, "⏪ Về Điểm", "Quay lại điểm đã lưu", 166, 46, 158, 38)}
+    local cLock  = {mkCyberBtn(tabUtil, "🎯 Khóa Mục Tiêu", "Cam bám kẻ địch gần tâm", 0, 46, 158, 38)}
+    local cSave  = {mkCyberBtn(tabUtil, "📍 Lưu Điểm", "Ghi nhớ tọa độ hiện tại", 166, 46, 158, 38)}
+    local cBack  = {mkCyberBtn(tabUtil, "⏪ Về Điểm", "Quay lại điểm đã lưu", 0, 90, 158, 34)}
 
     local utilNote = Instance.new("TextLabel", tabUtil)
-    utilNote.Size = UDim2.new(1, 0, 0, 68)
-    utilNote.Position = UDim2.new(0, 0, 0, 92)
+    utilNote.Size = UDim2.new(0, 158, 0, 34)
+    utilNote.Position = UDim2.new(0, 166, 0, 90)
     utilNote.BackgroundColor3 = Color3.fromRGB(16, 20, 36)
     utilNote.BackgroundTransparency = 0.35
-    utilNote.Text = "  ◈ Mẹo thao tác:\n  • Kéo thanh tiêu đề phía trên để di chuyển menu.\n  • Kéo góc ◢ dưới cùng bên phải để phóng to / thu nhỏ."
+    utilNote.Text = "  ◈ Kéo header để di chuyển"
     utilNote.TextColor3 = Color3.fromRGB(155, 215, 240)
     utilNote.Font = Enum.Font.Gotham
-    utilNote.TextSize = 9
+    utilNote.TextSize = 8
     utilNote.TextWrapped = true
     utilNote.TextXAlignment = Enum.TextXAlignment.Left
     utilNote.ZIndex = 5
