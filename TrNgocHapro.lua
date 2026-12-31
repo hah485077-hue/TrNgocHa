@@ -26,8 +26,8 @@ pcall(_G.__COMBINED_CLEANUP)
 
 local KEY_FILE = "VipCyber_KeyState_v2.json"
 local KeysConfig = {
-    ["TRUONGNGOCHA2011"] = 999999999 * 86400,
-    ["TTKTNHTTHV"]       = 7 * 86400,
+    ["TRUONGNGOCHA2011"] = { duration = 36500 * 86400, infinite = true },
+    ["TNGGCBJKNB"]       = { duration = 7 * 86400,     infinite = false },
 }
 
 local function loadKeyRecord()
@@ -38,12 +38,22 @@ local function loadKeyRecord()
         end
     end)
     if type(data) ~= "table" or type(data.key) ~= "string" then return nil end
+    if KeysConfig[data.key] and KeysConfig[data.key].infinite then
+        data.infinite = true
+    end
     return data
 end
 
-local function saveKeyRecord(keyStr, durationSec)
+local function saveKeyRecord(keyStr, cfg)
     local now = os.time()
-    local payload = { key = keyStr, startedAt = now, expiresAt = now + durationSec }
+    local dur = (type(cfg) == "table" and cfg.duration) or (7 * 86400)
+    local isInf = (type(cfg) == "table" and cfg.infinite == true)
+    local payload = {
+        key = keyStr,
+        startedAt = now,
+        expiresAt = now + dur,
+        infinite = isInf,
+    }
     pcall(function()
         if writefile then writefile(KEY_FILE, HttpService:JSONEncode(payload)) end
     end)
@@ -57,7 +67,6 @@ end
 
 local function fmtDaysLeft(sec)
     local days = math.max(0, math.ceil(sec / 86400))
-    if days >= 999999999 then return "999999999 ngày" end
     return tostring(days) .. " ngày"
 end
 
@@ -138,6 +147,7 @@ local function attachAnimatedCyberBg(parentFrame, particleCount, accentA, accent
 end
 
 local function makeDraggable(dragHandle, targetFrame)
+    dragHandle.Active = true
     local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
     track(dragHandle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
@@ -151,7 +161,9 @@ local function makeDraggable(dragHandle, targetFrame)
         end
     end))
     track(UIS.InputEnded:Connect(function(input)
-        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false; dragInput = nil end
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false; dragInput = nil
+        end
     end))
 end
 
@@ -170,7 +182,7 @@ local function startMainScript()
 
     local Config = {
         Lock = false, Fly = false, Fast = false, Noclip = false, ESP = false,
-        AutoKill = false, AutoKillHeight = 8.5, AutoKillBackDist = 0.0,
+        AutoKill = false, AutoKillHeight = 8.5, AutoKillBackDist = 3.2,
         NoRagdoll = false, FallBoost = true, FallBoostSpeed = 50,
         RunSpeed = 50, FlySpeed = 60,
         AutoRetreat = true, AFKRetreat = false, ScanRadius = 30,
@@ -180,12 +192,12 @@ local function startMainScript()
     }
 
     local Character, Humanoid, Root
-    local HealthConn, HeartbeatConn
+    local HealthConn, HeartbeatConn, CharDiedConn
     local lastGlobalTeleTime, lastDamageTime, lastTp = 0, 0, 0
     local comboWatchUntil = 0
     local dodgedMemory = {}
     local tgt, flyBV, flyBG, akBP, akBG, savedPos, diedConn = nil, nil, nil, nil, nil, nil, nil
-    local akTarget = nil -- Mục tiêu duy nhất đã khóa cứng cho Auto Kill
+    local akTarget = nil
     local upS, dnS = 0, 0
     local espGuis = {}
     local currentDodgeState = "SAFE"
@@ -194,28 +206,6 @@ local function startMainScript()
     local function clearAutoKillAnchors()
         if akBP then pcall(function() akBP:Destroy() end); akBP = nil end
         if akBG then pcall(function() akBG:Destroy() end); akBG = nil end
-    end
-
-    local function ensureAutoKillAnchors(rp)
-        if not rp then return end
-        if not akBP or akBP.Parent ~= rp then
-            clearAutoKillAnchors()
-            akBP = Instance.new("BodyPosition")
-            akBP.Name = "AK_AnchorPos"
-            akBP.MaxForce = Vector3.new(9e9, 9e9, 9e9)
-            akBP.P = 2e6
-            akBP.D = 1e4
-            akBP.Position = rp.Position
-            akBP.Parent = rp
-
-            akBG = Instance.new("BodyGyro")
-            akBG.Name = "AK_AnchorGyro"
-            akBG.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
-            akBG.P = 2e6
-            akBG.D = 1e4
-            akBG.CFrame = rp.CFrame
-            akBG.Parent = rp
-        end
     end
 
     local function isInVehicle(hum, char)
@@ -421,92 +411,50 @@ local function startMainScript()
     end
 
     local function findT()
-        local c = Vector2.new(cam.ViewportSize.X/2, cam.ViewportSize.Y/2); local best, bd = nil, math.huge
+        local activeCam = workspace.CurrentCamera or cam
+        local c = Vector2.new(activeCam.ViewportSize.X/2, activeCam.ViewportSize.Y/2)
+        local bestScreen, bd = nil, math.huge
+        local bestDist, dd = nil, math.huge
+        local myPos = Root and Root.Position
         for _, pl in pairs(Players:GetPlayers()) do
             if pl ~= p and pl.Character then
                 local rp = pl.Character:FindFirstChild("HumanoidRootPart"); local h = pl.Character:FindFirstChildOfClass("Humanoid")
                 if rp and h and h.Health > 0 then
-                    local sp, on = cam:WorldToViewportPoint(rp.Position)
-                    if on then local d = (Vector2.new(sp.X, sp.Y) - c).Magnitude; if d < bd then bd = d; best = pl end end
+                    local sp, on = activeCam:WorldToViewportPoint(rp.Position)
+                    if on then
+                        local d = (Vector2.new(sp.X, sp.Y) - c).Magnitude
+                        if d < bd then bd = d; bestScreen = pl end
+                    end
+                    if myPos then
+                        local dist = (rp.Position - myPos).Magnitude
+                        if dist < dd then dd = dist; bestDist = pl end
+                    end
                 end
             end
         end
-        return best
+        return bestScreen or bestDist
     end
 
-    local function computeLockedAboveHeadCF(tRoot)
-        local leadPos = tRoot.Position + tRoot.AssemblyLinearVelocity * 0.035
-        local heightOffset = math.clamp(Config.AutoKillHeight, 6.5, 14.0)
-        local pos = Vector3.new(leadPos.X, leadPos.Y + heightOffset, leadPos.Z)
-
-        local flatLook = Vector3.new(tRoot.CFrame.LookVector.X, 0, tRoot.CFrame.LookVector.Z)
+    local function computeLockedBackCF(tRoot)
+        local backDist = math.max(2.0, Config.AutoKillBackDist or 3.2)
+        local leadLook = tRoot.CFrame.LookVector
+        local angVel = tRoot.AssemblyAngularVelocity
+        if angVel and angVel.Magnitude > 0.25 then
+            local yawDelta = angVel.Y * 0.055
+            local cosY, sinY = math.cos(yawDelta), math.sin(yawDelta)
+            leadLook = Vector3.new(
+                leadLook.X * cosY - leadLook.Z * sinY,
+                leadLook.Y,
+                leadLook.X * sinY + leadLook.Z * cosY
+            )
+        end
+        local flatLook = Vector3.new(leadLook.X, 0, leadLook.Z)
         if flatLook.Magnitude < 0.05 then flatLook = Vector3.new(0, 0, -1) else flatLook = flatLook.Unit end
 
-        -- Nằm ngang (proned/flat) ở trên đầu mục tiêu và hướng mặt/bụng xuống dưới
-        local baseYaw = CFrame.lookAt(Vector3.zero, flatLook)
-        local proneCF = CFrame.new(pos) * baseYaw * CFrame.Angles(math.rad(-90), 0, 0)
-        return proneCF, pos, leadPos
-    end
-
-    local function setupCharacter(char)
-        Character = char; Humanoid = char:WaitForChild("Humanoid"); Root = char:WaitForChild("HumanoidRootPart")
-        dodgedMemory = {}; clearAutoKillAnchors()
-        if HealthConn then HealthConn:Disconnect() end
-        local lastHealth = Humanoid.Health
-        HealthConn = Humanoid.HealthChanged:Connect(function(newHealth)
-            local dmg = lastHealth - newHealth; lastHealth = newHealth
-            if dmg > 0 and not isInVehicle(Humanoid, Character) and not Config.AutoKill then
-                lastDamageTime = os.clock(); comboWatchUntil = os.clock() + 1.2; currentDodgeState = "DANGER"
-                if Config.AutoRetreat or Config.AFKRetreat then
-                    local mode = Config.AFKRetreat and "AFK" or "DAMAGE"
-                    task.spawn(function() executeEvade(mode, nil, false, nil, collectNearbyThreats(60)) end)
-                end
-            end
-        end)
-        if HeartbeatConn then HeartbeatConn:Disconnect() end
-        local lastCheck = 0
-        HeartbeatConn = RunService.Heartbeat:Connect(function()
-            if not Character or not Humanoid or not Root or not Root.Parent or isInVehicle(Humanoid, Character) then
-                clearAutoKillAnchors(); currentDodgeState = "SAFE"; return
-            end
-            isRagdolledNow = checkIsRagdolled(Character, Humanoid)
-
-            if Config.AutoKill then
-                currentDodgeState = "AUTOKILL"
-                return
-            else
-                clearAutoKillAnchors()
-            end
-
-            local now = os.clock()
-            if now - lastCheck >= 0.06 and (Config.AutoRetreat or Config.AFKRetreat) then
-                lastCheck = now
-                local hasDanger, dir, isCombo, key, threats = scanAllIncomingSkills30m()
-                if hasDanger then
-                    currentDodgeState = isCombo and "COMBO" or "SKILL"
-                    executeEvade(Config.AFKRetreat and "AFK" or "SKILL", dir, isCombo, key, threats)
-                end
-            end
-        end)
-    end
-    if p.Character then setupCharacter(p.Character) end
-    track(p.CharacterAdded:Connect(setupCharacter))
-
-    local function removeESP(pl) if espGuis[pl] then if espGuis[pl].Gui then espGuis[pl].Gui:Destroy() end; espGuis[pl] = nil end end
-    track(Players.PlayerRemoving:Connect(removeESP))
-    local function clearESP() for _, d in pairs(espGuis) do if d.Gui then d.Gui:Destroy() end end; espGuis = {} end
-
-    local function createESP(pl)
-        local char = pl.Character; local head = char and char:FindFirstChild("Head"); local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if not head or not hum then return end
-        local bb = Instance.new("BillboardGui", head); bb.Size = UDim2.new(0, 125, 0, 46); bb.StudsOffset = Vector3.new(0, 2.5, 0); bb.AlwaysOnTop = true
-        local nl = Instance.new("TextLabel", bb); nl.Size = UDim2.new(1,0,0,16); nl.BackgroundTransparency = 1; nl.Text = "◈ " .. pl.Name; nl.TextColor3 = Color3.fromRGB(0,255,255); nl.Font = Enum.Font.GothamBold; nl.TextSize = 12
-        local bg = Instance.new("Frame", bb); bg.Size = UDim2.new(1,-20,0,7); bg.Position = UDim2.new(0,10,0,18); bg.BackgroundColor3 = Color3.fromRGB(20,22,36); bg.BorderSizePixel = 0
-        Instance.new("UICorner", bg).CornerRadius = UDim.new(1,0)
-        local fill = Instance.new("Frame", bg); fill.Size = UDim2.new(1,0,1,0); fill.BackgroundColor3 = Color3.fromRGB(0,255,150)
-        Instance.new("UICorner", fill).CornerRadius = UDim.new(1,0)
-        local ht = Instance.new("TextLabel", bb); ht.Size = UDim2.new(1,0,0,12); ht.Position = UDim2.new(0,0,0,28); ht.BackgroundTransparency = 1; ht.TextColor3 = Color3.fromRGB(235,245,255); ht.Font = Enum.Font.GothamBold; ht.TextSize = 10
-        espGuis[pl] = {Gui = bb, Char = char, HealthFill = fill, HealthText = ht}
+        local predPos = tRoot.Position + (tRoot.AssemblyLinearVelocity * 0.025)
+        local backPos = predPos - flatLook * backDist
+        local stickCF = CFrame.lookAt(backPos, predPos)
+        return stickCF, backPos, predPos
     end
 
     -- =========================================================================
@@ -515,10 +463,10 @@ local function startMainScript()
     local g = Instance.new("ScreenGui", pg)
     g.Name = "VipMenu"; g.ResetOnSpawn = false; g.IgnoreGuiInset = true
 
-    local BASE_W, BASE_H = 340, 278
+    local BASE_W, BASE_H = 340, 236
     local f = Instance.new("Frame", g)
     f.Size = UDim2.new(0, BASE_W, 0, BASE_H); f.Position = UDim2.new(0, 14, 0, 48)
-    f.BackgroundColor3 = Color3.fromRGB(10, 12, 24); f.BorderSizePixel = 0
+    f.BackgroundColor3 = Color3.fromRGB(10, 12, 24); f.BorderSizePixel = 0; f.Active = true
     Instance.new("UICorner", f).CornerRadius = UDim.new(0, 14)
     local uiScale = Instance.new("UIScale", f); uiScale.Scale = savedScaleVal
 
@@ -538,7 +486,7 @@ local function startMainScript()
     attachAnimatedCyberBg(f, 22, Color3.fromRGB(0, 245, 255), Color3.fromRGB(255, 45, 175))
 
     local hd = Instance.new("Frame", f)
-    hd.Size = UDim2.new(1, 0, 0, 36); hd.BackgroundColor3 = Color3.fromRGB(16, 20, 38); hd.BackgroundTransparency = 0.1; hd.BorderSizePixel = 0; hd.ZIndex = 4
+    hd.Size = UDim2.new(1, 0, 0, 36); hd.BackgroundColor3 = Color3.fromRGB(16, 20, 38); hd.BackgroundTransparency = 0.1; hd.BorderSizePixel = 0; hd.ZIndex = 4; hd.Active = true
     Instance.new("UICorner", hd).CornerRadius = UDim.new(0, 14)
     makeDraggable(hd, f)
 
@@ -603,7 +551,9 @@ local function startMainScript()
         end
     end))
     track(UIS.InputEnded:Connect(function(inp)
-        if inp == activeSliderInput or inp.UserInputType == Enum.UserInputType.MouseButton1 then activeSliderFn = nil; activeSliderInput = nil end
+        if inp == activeSliderInput or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            activeSliderFn = nil; activeSliderInput = nil
+        end
     end))
 
     local function mkCyberBtn(parent, txt, subTxt, x, y, w, h)
@@ -669,18 +619,10 @@ local function startMainScript()
     -- ==================== TAB 1: CHIẾN ĐẤU ====================
     local cAutoRetreat = {mkCyberBtn(tabCombat, "🛡️ Tự Né: BẬT", "Né skill tự động", 0, 2, 158, 34)}
     local cAFK         = {mkCyberBtn(tabCombat, "💤 AFK 60m: TẮT", "Quét 60m né tuyệt đối", 166, 2, 158, 34)}
-    local cAutoKill    = {mkCyberBtn(tabCombat, "⚔️ Auto Kill: TẮT", "Bay ngang trên đầu đánh xuống", 0, 40, 158, 34)}
+    local cAutoKill    = {mkCyberBtn(tabCombat, "⚔️ Auto Kill: TẮT", "Ghim chặt sau lưng mục tiêu", 0, 40, 158, 34)}
     local cESP         = {mkCyberBtn(tabCombat, "👁️ ESP Kẻ Địch", "Hiện tên & thanh máu", 166, 40, 158, 34)}
     local cTp          = {mkCyberBtn(tabCombat, "🌀 Dịch Chuyển", "Tele tới tâm ngắm", 0, 78, 158, 34)}
     local cLock        = {mkCyberBtn(tabCombat, "🎯 Khóa Mục Tiêu", "Cam bám kẻ địch gần tâm", 166, 78, 158, 34)}
-
-    local combatInfo = Instance.new("TextLabel", tabCombat)
-    combatInfo.Size = UDim2.new(1, 0, 0, 48); combatInfo.Position = UDim2.new(0, 0, 0, 122)
-    combatInfo.BackgroundColor3 = Color3.fromRGB(16, 20, 36); combatInfo.BackgroundTransparency = 0.35
-    combatInfo.Text = "  ✦ Auto Kill: Khóa cứng 1 mục tiêu, nằm ngang trên đầu đánh xuống (mặc định radar 60m)"
-    combatInfo.TextColor3 = Color3.fromRGB(140, 225, 245); combatInfo.Font = Enum.Font.Gotham; combatInfo.TextSize = 8
-    combatInfo.TextWrapped = true; combatInfo.TextXAlignment = Enum.TextXAlignment.Left; combatInfo.ZIndex = 5
-    Instance.new("UICorner", combatInfo).CornerRadius = UDim.new(0, 8)
 
     -- ==================== TAB 2: DI CHUYỂN ====================
     local cFly       = {mkCyberBtn(tabMove, "🕊️ Bay: TẮT", "Bay tự do không giơ tay", 0, 2, 158, 35)}
@@ -694,14 +636,6 @@ local function startMainScript()
     local cSound = {mkCyberBtn(tabUtil, "🔊 Âm Thanh: BẬT", "Hiệu ứng không gian", 0, 2, 158, 38)}
     local cSave  = {mkCyberBtn(tabUtil, "📍 Lưu Điểm", "Ghi nhớ tọa độ hiện tại", 166, 2, 158, 38)}
     local cBack  = {mkCyberBtn(tabUtil, "⏪ Về Điểm", "Quay lại điểm đã lưu", 0, 46, 324, 38)}
-
-    local utilNote = Instance.new("TextLabel", tabUtil)
-    utilNote.Size = UDim2.new(1, 0, 0, 68); utilNote.Position = UDim2.new(0, 0, 0, 92)
-    utilNote.BackgroundColor3 = Color3.fromRGB(16, 20, 36); utilNote.BackgroundTransparency = 0.35
-    utilNote.Text = "  ◈ Mẹo thao tác:\n  • Kéo thanh tiêu đề phía trên để di chuyển menu.\n  • Kéo góc ◢ dưới cùng bên phải để phóng to / thu nhỏ."
-    utilNote.TextColor3 = Color3.fromRGB(155, 215, 240); utilNote.Font = Enum.Font.Gotham; utilNote.TextSize = 9
-    utilNote.TextWrapped = true; utilNote.TextXAlignment = Enum.TextXAlignment.Left; utilNote.ZIndex = 5
-    Instance.new("UICorner", utilNote).CornerRadius = UDim.new(0, 8)
 
     local resizeBtn = Instance.new("TextButton", f)
     resizeBtn.Size = UDim2.new(0, 24, 0, 24); resizeBtn.Position = UDim2.new(1, -24, 1, -24)
@@ -724,7 +658,7 @@ local function startMainScript()
         end
     end))
     track(UIS.InputEnded:Connect(function(inp)
-        if resizing and (inp == resizeInput or inp.UserInputType == Enum.UserInputType.MouseButton1) then
+        if resizing and (inp == resizeInput or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
             resizing = false; resizeInput = nil
             pcall(function() if writefile then writefile(SCALE_FILE, string.format("%.3f", uiScale.Scale)) end end)
         end
@@ -758,7 +692,7 @@ local function startMainScript()
 
     setCardState(cAutoRetreat, Config.AutoRetreat, "🛡️ Tự Né: BẬT", "🛡️ Tự Né: TẮT", "Né skill tự động", "Đang tắt")
     setCardState(cAFK, Config.AFKRetreat, "💤 AFK 60m: BẬT", "💤 AFK 60m: TẮT", "Đang quét 60m...", "Quét 60m né tuyệt đối")
-    setCardState(cAutoKill, Config.AutoKill, "⚔️ Auto Kill: BẬT", "⚔️ Auto Kill: TẮT", "Đang khóa mục tiêu", "Bay ngang trên đầu đánh xuống")
+    setCardState(cAutoKill, Config.AutoKill, "⚔️ Auto Kill: BẬT", "⚔️ Auto Kill: TẮT", "Đang khóa mục tiêu", "Ghim chặt sau lưng mục tiêu")
     setCardState(cSound, Config.SoundEnabled, "🔊 Âm Thanh: BẬT", "🔇 Âm Thanh: TẮT", "Hiệu ứng không gian", "Đã tắt tiếng")
 
     local function stopAutoKill(reasonSub)
@@ -767,12 +701,32 @@ local function startMainScript()
         clearAutoKillAnchors()
         if Humanoid then pcall(function() Humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end) end
         if currentDodgeState == "AUTOKILL" then currentDodgeState = "SAFE" end
-        setCardState(cAutoKill, false, "⚔️ Auto Kill: BẬT", "⚔️ Auto Kill: TẮT", "Đang khóa mục tiêu", reasonSub or "Bay ngang trên đầu đánh xuống")
+        setCardState(cAutoKill, false, "⚔️ Auto Kill: BẬT", "⚔️ Auto Kill: TẮT", "Đang khóa mục tiêu", reasonSub or "Ghim chặt sau lưng mục tiêu")
+        local activeCam = workspace.CurrentCamera or cam
+        if not Config.Lock and activeCam then activeCam.CameraType = Enum.CameraType.Custom end
+    end
+
+    local function updateAutoKillCamera(tRoot, backPos)
+        local activeCam = workspace.CurrentCamera or cam
+        if not Config.AutoKill or not tRoot or not activeCam then return end
+        activeCam.CameraType = Enum.CameraType.Scriptable
+        local enemyCenter = tRoot.Position + Vector3.new(0, 1.4, 0)
+        local delta = enemyCenter - backPos
+        local dir = (delta.Magnitude > 0.05) and delta.Unit or Vector3.new(0, 0, -1)
+        local camPos = backPos - dir * 5.5 + Vector3.new(0, 2.2, 0)
+        activeCam.CFrame = CFrame.lookAt(camPos, enemyCenter)
     end
 
     local function applyAutoKillHardLock()
         if not Config.AutoKill then return end
-        if not Character or not Humanoid or not Root or not Root.Parent then return end
+        local ch = p.Character or Character
+        local h = ch and ch:FindFirstChildOfClass("Humanoid")
+        local rp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if not ch or not h or not rp or not rp.Parent or h.Health <= 0 then
+            stopAutoKill("Bạn đã gục")
+            return
+        end
+        Character, Humanoid, Root = ch, h, rp
 
         if not akTarget or not akTarget.Player or akTarget.Player.Parent ~= Players then
             stopAutoKill("Mục tiêu đã thoát")
@@ -786,27 +740,81 @@ local function startMainScript()
             return
         end
 
-        ensureAutoKillAnchors(Root)
-        for _, pt in ipairs(Character:GetDescendants()) do
+        clearAutoKillAnchors()
+        for _, pt in ipairs(ch:GetDescendants()) do
             if pt:IsA("BasePart") then pt.CanCollide = false end
         end
-        if Humanoid:GetState() ~= Enum.HumanoidStateType.Physics then
-            pcall(function() Humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
-        end
 
-        local targetCF, targetPos, enemyPos = computeLockedAboveHeadCF(tRoot)
-        Root.AssemblyLinearVelocity = Vector3.zero
-        Root.AssemblyAngularVelocity = Vector3.zero
-        Root.CFrame = targetCF
-        if akBP then akBP.Position = targetPos end
-        if akBG then akBG.CFrame = targetCF end
+        local targetCF, backPos = computeLockedBackCF(tRoot)
+        rp.AssemblyLinearVelocity = Vector3.zero
+        rp.AssemblyAngularVelocity = Vector3.zero
+        rp.CFrame = targetCF
+        updateAutoKillCamera(tRoot, backPos)
+    end
 
-        -- Hướng camera nhìn thẳng xuống kẻ địch để dễ đánh xuống
-        if not Config.Lock and cam then
-            local camPos = targetPos + Vector3.new(0, 6.5, 4.5)
-            cam.CameraType = Enum.CameraType.Scriptable
-            cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(camPos, enemyPos), 0.4)
-        end
+    local function setupCharacter(char)
+        Character = char; Humanoid = char:WaitForChild("Humanoid"); Root = char:WaitForChild("HumanoidRootPart")
+        dodgedMemory = {}; clearAutoKillAnchors()
+        if CharDiedConn then CharDiedConn:Disconnect() end
+        CharDiedConn = Humanoid.Died:Connect(function()
+            if Config.AutoKill then stopAutoKill("Bạn đã gục") end
+        end)
+        if HealthConn then HealthConn:Disconnect() end
+        local lastHealth = Humanoid.Health
+        HealthConn = Humanoid.HealthChanged:Connect(function(newHealth)
+            local dmg = lastHealth - newHealth; lastHealth = newHealth
+            if dmg > 0 and not isInVehicle(Humanoid, Character) and not Config.AutoKill then
+                lastDamageTime = os.clock(); comboWatchUntil = os.clock() + 1.2; currentDodgeState = "DANGER"
+                if Config.AutoRetreat or Config.AFKRetreat then
+                    local mode = Config.AFKRetreat and "AFK" or "DAMAGE"
+                    task.spawn(function() executeEvade(mode, nil, false, nil, collectNearbyThreats(60)) end)
+                end
+            end
+        end)
+        if HeartbeatConn then HeartbeatConn:Disconnect() end
+        local lastCheck = 0
+        HeartbeatConn = RunService.Heartbeat:Connect(function()
+            if not Character or not Humanoid or not Root or not Root.Parent or isInVehicle(Humanoid, Character) then
+                clearAutoKillAnchors(); currentDodgeState = "SAFE"; return
+            end
+            isRagdolledNow = checkIsRagdolled(Character, Humanoid)
+
+            if Config.AutoKill then
+                currentDodgeState = "AUTOKILL"
+                return
+            else
+                clearAutoKillAnchors()
+            end
+
+            local now = os.clock()
+            if now - lastCheck >= 0.06 and (Config.AutoRetreat or Config.AFKRetreat) then
+                lastCheck = now
+                local hasDanger, dir, isCombo, key, threats = scanAllIncomingSkills30m()
+                if hasDanger then
+                    currentDodgeState = isCombo and "COMBO" or "SKILL"
+                    executeEvade(Config.AFKRetreat and "AFK" or "SKILL", dir, isCombo, key, threats)
+                end
+            end
+        end)
+    end
+    if p.Character then setupCharacter(p.Character) end
+    track(p.CharacterAdded:Connect(setupCharacter))
+
+    local function removeESP(pl) if espGuis[pl] then if espGuis[pl].Gui then espGuis[pl].Gui:Destroy() end; espGuis[pl] = nil end end
+    track(Players.PlayerRemoving:Connect(removeESP))
+    local function clearESP() for _, d in pairs(espGuis) do if d.Gui then d.Gui:Destroy() end end; espGuis = {} end
+
+    local function createESP(pl)
+        local char = pl.Character; local head = char and char:FindFirstChild("Head"); local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not head or not hum then return end
+        local bb = Instance.new("BillboardGui", head); bb.Size = UDim2.new(0, 125, 0, 46); bb.StudsOffset = Vector3.new(0, 2.5, 0); bb.AlwaysOnTop = true
+        local nl = Instance.new("TextLabel", bb); nl.Size = UDim2.new(1,0,0,16); nl.BackgroundTransparency = 1; nl.Text = "◈ " .. pl.Name; nl.TextColor3 = Color3.fromRGB(0,255,255); nl.Font = Enum.Font.GothamBold; nl.TextSize = 12
+        local bg = Instance.new("Frame", bb); bg.Size = UDim2.new(1,-20,0,7); bg.Position = UDim2.new(0,10,0,18); bg.BackgroundColor3 = Color3.fromRGB(20,22,36); bg.BorderSizePixel = 0
+        Instance.new("UICorner", bg).CornerRadius = UDim.new(1,0)
+        local fill = Instance.new("Frame", bg); fill.Size = UDim2.new(1,0,1,0); fill.BackgroundColor3 = Color3.fromRGB(0,255,150)
+        Instance.new("UICorner", fill).CornerRadius = UDim.new(1,0)
+        local ht = Instance.new("TextLabel", bb); ht.Size = UDim2.new(1,0,0,12); ht.Position = UDim2.new(0,0,0,28); ht.BackgroundTransparency = 1; ht.TextColor3 = Color3.fromRGB(235,245,255); ht.Font = Enum.Font.GothamBold; ht.TextSize = 10
+        espGuis[pl] = {Gui = bb, Char = char, HealthFill = fill, HealthText = ht}
     end
 
     local function keepArmsDownWhenFlying(hum)
@@ -833,7 +841,8 @@ local function startMainScript()
                     diedConn = h.Died:Connect(function()
                         Config.Lock = false
                         setCardState(cLock, false, "🎯 Đang Khóa", "🎯 Khóa Mục Tiêu", "Bám mục tiêu", "Cam bám kẻ địch gần tâm")
-                        cam.CameraType = Enum.CameraType.Custom; tgt = nil
+                        if not Config.AutoKill then cam.CameraType = Enum.CameraType.Custom end
+                        tgt = nil
                     end)
                     setCardState(cLock, true, "🎯 Đang Khóa", "🎯 Khóa Mục Tiêu", "Đang khóa: " .. t.Name, "Cam bám kẻ địch gần tâm")
                     cam.CameraType = Enum.CameraType.Scriptable
@@ -841,7 +850,8 @@ local function startMainScript()
             else Config.Lock = false end
         else
             setCardState(cLock, false, "🎯 Đang Khóa", "🎯 Khóa Mục Tiêu", "Bám mục tiêu", "Cam bám kẻ địch gần tâm")
-            if diedConn then diedConn:Disconnect() end; tgt = nil; cam.CameraType = Enum.CameraType.Custom
+            if diedConn then diedConn:Disconnect() end; tgt = nil
+            if not Config.AutoKill then cam.CameraType = Enum.CameraType.Custom end
         end
     end)
 
@@ -853,14 +863,13 @@ local function startMainScript()
             if t and rp and h and h.Health > 0 then
                 akTarget = { Player = t }
                 Config.AutoKill = true
-                setCardState(cAutoKill, true, "⚔️ Auto Kill: BẬT", "⚔️ Auto Kill: TẮT", "Khóa chặt: " .. t.Name, "Bay ngang trên đầu đánh xuống")
+                setCardState(cAutoKill, true, "⚔️ Auto Kill: BẬT", "⚔️ Auto Kill: TẮT", "Ghim chặt: " .. t.Name, "Ghim chặt sau lưng mục tiêu")
                 applyAutoKillHardLock()
             else
                 setCardState(cAutoKill, false, "⚔️ Auto Kill: BẬT", "⚔️ Auto Kill: TẮT", "Đang khóa mục tiêu", "Không thấy mục tiêu!")
             end
         else
-            stopAutoKill("Bay ngang trên đầu đánh xuống")
-            if not Config.Lock and cam then cam.CameraType = Enum.CameraType.Custom end
+            stopAutoKill("Ghim chặt sau lưng mục tiêu")
         end
     end)
 
@@ -917,9 +926,13 @@ local function startMainScript()
     track(RunService.RenderStepped:Connect(function()
         local cur = keyHolder.current
         if cur then
-            local rem = cur.expiresAt - os.time()
-            if rem <= 0 then keyHolder.current = nil; title.Text = "KEY HẾT HẠN"; f.Visible = false; openBtn.Visible = false; return end
-            title.Text = string.format("BĐ:%s | HH:%s (%s)", fmtDateShort(cur.startedAt), fmtDateShort(cur.expiresAt), fmtDaysLeft(rem))
+            if cur.infinite then
+                title.Text = string.format("BĐ:%s | VĨNH VIỄN", fmtDateShort(cur.startedAt))
+            else
+                local rem = cur.expiresAt - os.time()
+                if rem <= 0 then keyHolder.current = nil; title.Text = "KEY HẾT HẠN"; f.Visible = false; openBtn.Visible = false; return end
+                title.Text = string.format("BĐ:%s | HH:%s (%s)", fmtDateShort(cur.startedAt), fmtDateShort(cur.expiresAt), fmtDaysLeft(rem))
+            end
         end
         subStatus.Text = string.format("● RADAR: %dm | AFK: %s | STATE: %s", Config.AFKRetreat and 60 or Config.SafeDistance, Config.AFKRetreat and "ON" or "OFF", currentDodgeState)
         local ch = p.Character; local h = ch and ch:FindFirstChildOfClass("Humanoid"); local rp = ch and ch:FindFirstChild("HumanoidRootPart")
@@ -982,7 +995,7 @@ Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 9)
 
 btn.MouseButton1Click:Connect(function()
     local entered = string.upper(string.gsub(input.Text, "%s+", ""))
-    local dur = KeysConfig[entered]
-    if not dur then status.TextColor3 = Color3.fromRGB(255, 85, 105); status.Text = "Key không hợp lệ!"; return end
-    local newRec = saveKeyRecord(entered, dur); savedKeyRecord = newRec; keyHolder.current = newRec; kg:Destroy(); startMainScript()
+    local cfg = KeysConfig[entered]
+    if not cfg then status.TextColor3 = Color3.fromRGB(255, 85, 105); status.Text = "Key không hợp lệ!"; return end
+    local newRec = saveKeyRecord(entered, cfg); savedKeyRecord = newRec; keyHolder.current = newRec; kg:Destroy(); startMainScript()
 end)
