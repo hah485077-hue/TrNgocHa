@@ -640,12 +640,24 @@ local function startMainScript()
     local cSave  = {mkCyberBtn(tabUtil, "📍 Lưu Điểm", "Ghi nhớ tọa độ hiện tại", 166, 2, 158, 38)}
     local cBack  = {mkCyberBtn(tabUtil, "⏪ Về Điểm", "Quay lại điểm đã lưu", 0, 46, 324, 38)}
 
-    -- Nút kéo thu gọn / phóng to góc ◢ (sửa lại để kéo 2 chiều mượt trên cả PC & Mobile)
+    -- Nút kéo thu nhỏ / phóng to ngay góc dưới bên phải (kéo 2 chiều mượt PC & Mobile)
     local resizeBtn = Instance.new("TextButton", f)
-    resizeBtn.Size = UDim2.new(0, 30, 0, 30); resizeBtn.Position = UDim2.new(1, -28, 1, -28)
-    resizeBtn.BackgroundColor3 = Color3.fromRGB(32, 36, 65); resizeBtn.Text = "◢"; resizeBtn.TextColor3 = Color3.fromRGB(0, 255, 255)
-    resizeBtn.Font = Enum.Font.GothamBold; resizeBtn.TextSize = 14; resizeBtn.ZIndex = 30; resizeBtn.Active = true
+    resizeBtn.AnchorPoint = Vector2.new(1, 1)
+    resizeBtn.Size = UDim2.new(0, 30, 0, 30)
+    resizeBtn.Position = UDim2.new(1, -4, 1, -4)
+    resizeBtn.BackgroundColor3 = Color3.fromRGB(32, 36, 65)
+    resizeBtn.Text = "◢"
+    resizeBtn.TextColor3 = Color3.fromRGB(0, 255, 255)
+    resizeBtn.Font = Enum.Font.GothamBold
+    resizeBtn.TextSize = 14
+    resizeBtn.ZIndex = 30
+    resizeBtn.Active = true
+    resizeBtn.AutoButtonColor = false
     Instance.new("UICorner", resizeBtn).CornerRadius = UDim.new(0, 8)
+    local resizeStroke = Instance.new("UIStroke", resizeBtn)
+    resizeStroke.Color = Color3.fromRGB(0, 245, 255)
+    resizeStroke.Thickness = 1.2
+    resizeStroke.Transparency = 0.35
 
     local startPos, startScale = Vector2.zero, savedScaleVal
     local function saveScale()
@@ -655,18 +667,19 @@ local function startMainScript()
         if activeSliderFn then return end
         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
             resizing = true; resizeInput = inp; startPos = inp.Position; startScale = uiScale.Scale
+            resizeStroke.Transparency = 0
         end
     end))
     track(UIS.InputChanged:Connect(function(inp)
-        if resizing and inp == resizeInput and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch) then
+        if resizing and inp == resizeInput and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
             local delta = inp.Position - startPos
-            local avgDelta = (delta.X + delta.Y) * 0.5
-            uiScale.Scale = math.clamp(startScale + (avgDelta / 180), 0.55, 1.35)
+            local signedDiag = (delta.X + delta.Y) * 0.7071
+            uiScale.Scale = math.clamp(startScale + (signedDiag / 180), 0.55, 1.35)
         end
     end))
     track(UIS.InputEnded:Connect(function(inp)
         if resizing and (inp == resizeInput or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
-            resizing = false; resizeInput = nil; saveScale()
+            resizing = false; resizeInput = nil; resizeStroke.Transparency = 0.35; saveScale()
         end
     end))
 
