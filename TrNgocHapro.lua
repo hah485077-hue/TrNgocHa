@@ -146,10 +146,11 @@ local function attachAnimatedCyberBg(parentFrame, particleCount, accentA, accent
     end))
 end
 
-local function makeDraggable(dragHandle, targetFrame)
+local function makeDraggable(dragHandle, targetFrame, blockFlagFn)
     dragHandle.Active = true
     local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
     track(dragHandle.InputBegan:Connect(function(input)
+        if blockFlagFn and blockFlagFn() then return end
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
             dragging = true; dragInput = input; dragStart = input.Position; startPos = targetFrame.Position
         end
@@ -470,6 +471,8 @@ local function startMainScript()
     Instance.new("UICorner", f).CornerRadius = UDim.new(0, 14)
     local uiScale = Instance.new("UIScale", f); uiScale.Scale = savedScaleVal
 
+    local resizing, resizeInput = false, nil
+
     local borderFrame = Instance.new("Frame", f)
     borderFrame.Size = UDim2.new(1, 10, 1, 10); borderFrame.Position = UDim2.new(0, -5, 0, -5)
     borderFrame.BackgroundColor3 = Color3.fromRGB(255, 255, 255); borderFrame.BorderSizePixel = 0; borderFrame.ZIndex = 0
@@ -488,7 +491,7 @@ local function startMainScript()
     local hd = Instance.new("Frame", f)
     hd.Size = UDim2.new(1, 0, 0, 36); hd.BackgroundColor3 = Color3.fromRGB(16, 20, 38); hd.BackgroundTransparency = 0.1; hd.BorderSizePixel = 0; hd.ZIndex = 4; hd.Active = true
     Instance.new("UICorner", hd).CornerRadius = UDim.new(0, 14)
-    makeDraggable(hd, f)
+    makeDraggable(hd, f, function() return resizing end)
 
     local badge = Instance.new("TextLabel", hd)
     badge.Size = UDim2.new(0, 62, 0, 18); badge.Position = UDim2.new(0, 8, 0, 4)
@@ -608,7 +611,7 @@ local function startMainScript()
             lbl.Text = label .. ": " .. v; cb(v)
         end
         local function beginDrag(inp)
-            if activeSliderFn then return end
+            if activeSliderFn or resizing then return end
             if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
                 activeSliderInput = inp; activeSliderFn = upd; upd(inp.Position.X)
             end
@@ -637,30 +640,33 @@ local function startMainScript()
     local cSave  = {mkCyberBtn(tabUtil, "📍 Lưu Điểm", "Ghi nhớ tọa độ hiện tại", 166, 2, 158, 38)}
     local cBack  = {mkCyberBtn(tabUtil, "⏪ Về Điểm", "Quay lại điểm đã lưu", 0, 46, 324, 38)}
 
+    -- Nút kéo thu gọn / phóng to góc ◢ (sửa lại để kéo 2 chiều mượt trên cả PC & Mobile)
     local resizeBtn = Instance.new("TextButton", f)
-    resizeBtn.Size = UDim2.new(0, 24, 0, 24); resizeBtn.Position = UDim2.new(1, -24, 1, -24)
+    resizeBtn.Size = UDim2.new(0, 30, 0, 30); resizeBtn.Position = UDim2.new(1, -28, 1, -28)
     resizeBtn.BackgroundColor3 = Color3.fromRGB(32, 36, 65); resizeBtn.Text = "◢"; resizeBtn.TextColor3 = Color3.fromRGB(0, 255, 255)
-    resizeBtn.Font = Enum.Font.GothamBold; resizeBtn.TextSize = 12; resizeBtn.ZIndex = 20
-    Instance.new("UICorner", resizeBtn).CornerRadius = UDim.new(0, 6)
+    resizeBtn.Font = Enum.Font.GothamBold; resizeBtn.TextSize = 14; resizeBtn.ZIndex = 30; resizeBtn.Active = true
+    Instance.new("UICorner", resizeBtn).CornerRadius = UDim.new(0, 8)
 
-    local resizing, resizeInput = false, nil
-    local startPos, startScale = Vector2.zero, 1
+    local startPos, startScale = Vector2.zero, savedScaleVal
+    local function saveScale()
+        pcall(function() if writefile then writefile(SCALE_FILE, string.format("%.3f", uiScale.Scale)) end end)
+    end
     track(resizeBtn.InputBegan:Connect(function(inp)
-        if activeSliderFn or resizing then return end
+        if activeSliderFn then return end
         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
             resizing = true; resizeInput = inp; startPos = inp.Position; startScale = uiScale.Scale
         end
     end))
     track(UIS.InputChanged:Connect(function(inp)
-        if resizing and inp == resizeInput and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+        if resizing and inp == resizeInput and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch) then
             local delta = inp.Position - startPos
-            uiScale.Scale = math.clamp(startScale + (delta.X + delta.Y) / 320, 0.55, 1.35)
+            local avgDelta = (delta.X + delta.Y) * 0.5
+            uiScale.Scale = math.clamp(startScale + (avgDelta / 180), 0.55, 1.35)
         end
     end))
     track(UIS.InputEnded:Connect(function(inp)
         if resizing and (inp == resizeInput or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
-            resizing = false; resizeInput = nil
-            pcall(function() if writefile then writefile(SCALE_FILE, string.format("%.3f", uiScale.Scale)) end end)
+            resizing = false; resizeInput = nil; saveScale()
         end
     end))
 
@@ -702,19 +708,6 @@ local function startMainScript()
         if Humanoid then pcall(function() Humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end) end
         if currentDodgeState == "AUTOKILL" then currentDodgeState = "SAFE" end
         setCardState(cAutoKill, false, "⚔️ Auto Kill: BẬT", "⚔️ Auto Kill: TẮT", "Đang khóa mục tiêu", reasonSub or "Ghim chặt sau lưng mục tiêu")
-        local activeCam = workspace.CurrentCamera or cam
-        if not Config.Lock and activeCam then activeCam.CameraType = Enum.CameraType.Custom end
-    end
-
-    local function updateAutoKillCamera(tRoot, backPos)
-        local activeCam = workspace.CurrentCamera or cam
-        if not Config.AutoKill or not tRoot or not activeCam then return end
-        activeCam.CameraType = Enum.CameraType.Scriptable
-        local enemyCenter = tRoot.Position + Vector3.new(0, 1.4, 0)
-        local delta = enemyCenter - backPos
-        local dir = (delta.Magnitude > 0.05) and delta.Unit or Vector3.new(0, 0, -1)
-        local camPos = backPos - dir * 5.5 + Vector3.new(0, 2.2, 0)
-        activeCam.CFrame = CFrame.lookAt(camPos, enemyCenter)
     end
 
     local function applyAutoKillHardLock()
@@ -745,11 +738,10 @@ local function startMainScript()
             if pt:IsA("BasePart") then pt.CanCollide = false end
         end
 
-        local targetCF, backPos = computeLockedBackCF(tRoot)
+        local targetCF = computeLockedBackCF(tRoot)
         rp.AssemblyLinearVelocity = Vector3.zero
         rp.AssemblyAngularVelocity = Vector3.zero
         rp.CFrame = targetCF
-        updateAutoKillCamera(tRoot, backPos)
     end
 
     local function setupCharacter(char)
@@ -841,7 +833,7 @@ local function startMainScript()
                     diedConn = h.Died:Connect(function()
                         Config.Lock = false
                         setCardState(cLock, false, "🎯 Đang Khóa", "🎯 Khóa Mục Tiêu", "Bám mục tiêu", "Cam bám kẻ địch gần tâm")
-                        if not Config.AutoKill then cam.CameraType = Enum.CameraType.Custom end
+                        cam.CameraType = Enum.CameraType.Custom
                         tgt = nil
                     end)
                     setCardState(cLock, true, "🎯 Đang Khóa", "🎯 Khóa Mục Tiêu", "Đang khóa: " .. t.Name, "Cam bám kẻ địch gần tâm")
@@ -851,7 +843,7 @@ local function startMainScript()
         else
             setCardState(cLock, false, "🎯 Đang Khóa", "🎯 Khóa Mục Tiêu", "Bám mục tiêu", "Cam bám kẻ địch gần tâm")
             if diedConn then diedConn:Disconnect() end; tgt = nil
-            if not Config.AutoKill then cam.CameraType = Enum.CameraType.Custom end
+            cam.CameraType = Enum.CameraType.Custom
         end
     end)
 
